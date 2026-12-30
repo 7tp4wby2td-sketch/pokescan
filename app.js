@@ -114,7 +114,7 @@ function lookup(all,input){
  return parts.length?all.filter(c=>parts.every(word=>{
  const [a,b]=word.split('/'),q=norm(a);
  if(b||/^\d+$/.test(a))return c.no===num(a)&&(!b||Number(c.size)===Number(b));
- return c.n.includes(q)||norm(c.edition).includes(q)||c.no===num(a)||norm(c.id)===q
+ return (q.includes("energie")&&c.n.includes("energie")&&c.n.includes(q.replace(/basis|energie/g,"")))||c.n.includes(q)||norm(c.edition).includes(q)||c.no===num(a)||norm(c.id)===q
  })):[]
 }
 function search(){
@@ -127,7 +127,7 @@ async function pick(reason='',rows=[]){
  $('term').value='';txt('reason',reason);txt('heading',reason?'Treffer prüfen':'Kartensuche');txt('results','');txt('info','Lade deutschen Katalog …');$('next').hidden=true;$('picker').showModal();
  try{await index();if($('term').value)return search();matches=rows;max=30;results();if(!reason)txt('info',catalog.length.toLocaleString('de-DE')+' Karten im deutschen Katalog')}catch(e){txt('info',e.message)}
 }
-$('manual').onclick=()=>{if(rig)stop();pick()};
+$('manual').onclick=()=>{const rows=rig?.energyRows||[];if(rig)stop();pick(rows.length?'Energie · Bitte passende Edition auswählen.':'',rows)};
 $('force').onclick=()=>{
  if(!rig||busy||!$('video').videoWidth)return;
  rig.reference=rig.capture();
@@ -249,6 +249,49 @@ async function focusRead(w,canvas,all){
  return {name,no,result}
 }
 
+function specialMatch(all,heads,feet){
+ const names=heads.map(norm),pairs=new Set();
+ for(const f of feet)for(const m of f.matchAll(/(?:^|[^\d])(\d{1,4})\s*[/|]\s*(\d{1,4})(?!\d)/g))pairs.add(num(m[1])+'/'+Number(m[2]));
+ if(pairs.size!==1)return;
+ const candidates=all.filter(c=>pairs.has(c.no+'/'+Number(c.size)));
+ const hits=candidates.filter(c=>{
+  if(c.n.endsWith('ex')&&c.n.length>=6){
+   const base=c.n.slice(0,-2);
+   return names.some(n=>n.includes(base))&&!candidates.some(x=>x.id!==c.id&&x.n.includes(base))
+  }
+  if(c.n.includes('energie')){
+   const type=c.n.replace(/basis|energie/g,'');
+   return type.length>=3&&names.some(n=>n.includes(type)&&n.includes('energie'))
+  }
+  return false
+ });
+ if(hits.length===1)return {sure:true,rows:hits}
+}
+async function foilRead(w,src){
+ async function strip(top,height,inverted,mode){
+  const part=document.createElement('canvas');
+  part.width=src.width;part.height=Math.floor(src.height*height);
+  const ctx=part.getContext('2d');ctx.drawImage(src,0,-Math.floor(src.height*top));
+  const image=ctx.getImageData(0,0,part.width,part.height),pixels=image.data;
+  for(let y=0;y<part.height;y+=64)for(let x=0;x<part.width;x+=96){
+   const endX=Math.min(part.width,x+96),endY=Math.min(part.height,y+64);
+   let lo=255,hi=0;
+   for(let j=y;j<endY;j++)for(let i=x;i<endX;i++){
+    const k=4*(j*part.width+i),v=Math.min(pixels[k],pixels[k+1],pixels[k+2]);
+    lo=Math.min(lo,v);hi=Math.max(hi,v);pixels[k]=v
+   }
+   for(let j=y;j<endY;j++)for(let i=x;i<endX;i++){
+    const k=4*(j*part.width+i);
+    const v=(inverted?hi-pixels[k]:pixels[k]-lo)*255/Math.max(32,hi-lo);
+    pixels[k]=pixels[k+1]=pixels[k+2]=hi-lo<20?255:v
+   }
+  }
+  ctx.putImageData(image,0,0);
+  await w.setParameters({tessedit_pageseg_mode:mode,tessedit_char_whitelist:''});
+  return (await w.recognize(part)).data.text
+ }
+ return [await strip(.015,.102,true,'7'),await strip(0,.19,false,'11'),await strip(.855,.145,true,'11')]
+}
 async function scan(img,session=null){
  if(session){
   session.attempts++;
@@ -264,6 +307,7 @@ async function scan(img,session=null){
  await w.setParameters({tessedit_pageseg_mode:'11'});
  const read=async(top,height)=>(await w.recognize(canvas,{rectangle:{left:0,top:Math.floor(canvas.height*top),width:canvas.width,height:Math.floor(canvas.height*height)}})).data;
  let head=await read(0,.23),foot=await read(.76,.24);
+ const firstHead=head.text,firstFoot=foot.text;
  let r=rank(all,head.text,foot.text);
  if(!r.sure){
   const strip=async(x,y,width,height,mode)=>{
@@ -307,6 +351,30 @@ async function scan(img,session=null){
   if(focus.name)head.text=focus.name;
   if(focus.no.includes('/'))foot.text=focus.no
  }
+ if(!r.sure){
+  const names=[firstHead,head.text,focus.name],feet=[firstFoot,foot.text,focus.no];
+  const early=specialMatch(all,names,feet);
+  if(early)r=early;
+  else{
+   const [light,dark,small]=await foilRead(w,canvas);
+   names.push(light,dark);feet.push(small);
+   const hits=new Map();
+   for(const f of feet){
+    const hit=rank(all,names.join(' | '),f);
+    if(hit.sure)hits.set(hit.rows[0].id,hit)
+   }
+   if(hits.size===1)r=hits.values().next().value;
+   else if(!hits.size)r=specialMatch(all,names,feet)||r;
+  }
+  const combined=names.join(' ');
+  if(!r.sure&&/energie/i.test(combined)&&!feet.some(f=>/\d\s*\/\s*\d/.test(f))){
+   const type=['pflanze','feuer','wasser','elektro','blitz','psycho','kampf','finsternis','metall','fee'].find(t=>norm(combined).includes(t));
+   const energy=all.filter(c=>c.n.includes('energie')&&(!type||c.n.includes(type)));
+   if(energy.length){r.rows=energy;if(session)session.energyRows=energy}
+   r.note='Energie erkannt · Edition unklar. Im Katalog auswählen.';
+   return [r,0,0]
+  }
+ }
  r.note='Gelesen · '+(head.text.trim().replace(/\s+/g,' ').slice(0,42)||'Name unklar')+' · '+(foot.text.match(/[a-z]*\d+[a-z]?\s*[/|]\s*[a-z]*\d+/i)?.[0]||'Nummer unklar');
  return [r,head.confidence,foot.confidence]
  };
@@ -320,7 +388,7 @@ async function scan(img,session=null){
  const item=await getCard(r.rows[0].id);
  if(session&&rig!==session)return;
  await add(item,null);
- if(session)finishRig(session,item)
+ if(session){session.energyRows=null;finishRig(session,item)}
  }
  else if(session&&session.reference?.edge<4.2&&session.reference?.contrast<19&&!r.rows.length){
   signal('ready','Karte einlegen','Automatische Wiederholung aktiv');msg('')

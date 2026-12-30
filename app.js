@@ -199,14 +199,64 @@ function crop(img){
  const w=img.videoWidth||img.naturalWidth,h=img.videoHeight||img.naturalHeight,live=!!img.videoWidth;
  const cw=live?Math.min(w,h*63/88):w,ch=live?cw*88/63:h;
  const canvas=document.createElement('canvas');canvas.width=1300;canvas.height=Math.min(2400,Math.round(1300*ch/cw));
- const ctx=canvas.getContext('2d');ctx.filter='grayscale(1) contrast(155%)';ctx.drawImage(img,(w-cw)/2,(h-ch)/2,cw,ch,0,0,canvas.width,canvas.height);return canvas
+ const ctx=canvas.getContext('2d');ctx.drawImage(img,(w-cw)/2,(h-ch)/2,cw,ch,0,0,canvas.width,canvas.height);return canvas
 }
+function textLine(src,digits){
+ const W=src.width,H=src.height,x=Math.round(W*(digits?.11:.14)),y=Math.round(H*(digits?.86:.01));
+ const w=Math.round(W*(digits?.24:.54)),h=Math.round(H*(digits?.13:.12));
+ const pix=src.getContext('2d').getImageData(x,y,w,h).data;
+ const grey=new Float32Array(w*h),score=new Float32Array(h);
+ for(let i=0;i<grey.length;i++)grey[i]=(pix[i*4]+2*pix[i*4+1]+pix[i*4+2])/4;
+ // Prefer rows with several short dark strokes surrounded by lighter pixels.
+ const d=digits?6:15;
+ for(let j=0;j<h;j++)for(let i=digits?65:45;i<(digits?178:w*.68);i++){
+  const k=j*w+i;
+  if((grey[k-d]+grey[k+d])/2-grey[k]>32)score[j]++
+ }
+ const half=Math.round(H*(digits?.007:.014));
+ let peak=0,best=0;
+ for(let j=half;j<h-half;j++){
+  let v=0;for(let i=j-half;i<=j+half;i++)v+=score[i];
+  v*=1-.4*Math.abs(j/h-(digits?.48:.45));
+  if(v>best){best=v;peak=j}
+ }
+ const top=Math.max(0,peak-Math.round(half*1.6)),bottom=Math.min(h,peak+Math.round(half*1.6));
+ const band=document.createElement('canvas');band.width=w;band.height=bottom-top;
+ const ctx=band.getContext('2d'),im=ctx.createImageData(w,band.height);
+ for(let j=top;j<bottom;j++)for(let i=0;i<w;i++){
+  const k=j*w+i;
+  let bg=0;
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)bg=Math.max(bg,grey[Math.min(h-1,Math.max(0,j+dy*half))*w+Math.min(w-1,Math.max(0,i+dx*d))]);
+  const value=Math.max(0,Math.min(255,255-(bg-grey[k]-18)*5));
+  const idx=((j-top)*w+i)*4;
+  im.data[idx]=im.data[idx+1]=im.data[idx+2]=value;im.data[idx+3]=255
+ }
+ ctx.putImageData(im,0,0);
+ const out=document.createElement('canvas'),scale=digits?3:1.5;
+ out.width=Math.ceil(w*scale)+40;out.height=Math.ceil(band.height*scale)+40;
+ const g=out.getContext('2d');g.fillStyle='white';g.fillRect(0,0,out.width,out.height);g.drawImage(band,20,20,w*scale,band.height*scale);
+ return out
+}
+async function focusRead(w,canvas,all){
+ await w.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:''});
+ const name=(await w.recognize(textLine(canvas,false))).data.text.trim();
+ let no='';
+ try{
+  await w.setParameters({tessedit_char_whitelist:'0123456789/'});
+  no=(await w.recognize(textLine(canvas,true))).data.text.replace(/\s/g,'')
+ }finally{await w.setParameters({tessedit_char_whitelist:''})}
+ const result=rank(all,name,no);
+ return {name,no,result}
+}
+
 async function scan(img,session=null){
  lock(true);msg('Lade Texterkennung und Katalog …');let timer;
  try{
  const canvas=crop(img);
  const task=async()=>{
  const [w,all]=await Promise.all([ocr().catch(()=>{throw Error('Texterkennung konnte nicht geladen werden.')}),index()]);msg('Lese Name und Nummer …');
+ const focus=await focusRead(w,canvas,all);
+ if(focus.result.sure)return [focus.result,100,100];
  await w.setParameters({tessedit_pageseg_mode:'11'});
  const read=async(top,height)=>(await w.recognize(canvas,{rectangle:{left:0,top:Math.floor(canvas.height*top),width:canvas.width,height:Math.floor(canvas.height*height)}})).data;
  let head=await read(0,.23),foot=await read(.76,.24);
@@ -244,6 +294,14 @@ async function scan(img,session=null){
    const candidate=rank(all,head.text,corner.text);
    if(candidate.sure&&!/\d\s*\/\s*\d/.test(foot.text)){r=candidate;foot=corner}
   }finally{await w.setParameters({tessedit_char_whitelist:''})}
+ }
+ if(!r.sure){
+  const names=[focus.name,head.text],numbers=[focus.no,foot.text];
+  const found=new Map();
+  for(const a of names)for(const b of numbers){const match=rank(all,a,b);if(match.sure)found.set(match.rows[0].id,match)}
+  if(found.size===1)r=found.values().next().value;
+  if(focus.name)head.text=focus.name;
+  if(focus.no.includes('/'))foot.text=focus.no
  }
  r.note='Gelesen · '+(head.text.trim().replace(/\s+/g,' ').slice(0,42)||'Name unklar')+' · '+(foot.text.match(/[a-z]*\d+[a-z]?\s*[/|]\s*[a-z]*\d+/i)?.[0]||'Nummer unklar');
  return [r,head.confidence,foot.confidence]
@@ -340,7 +398,7 @@ document.onvisibilitychange=()=>{if(rig&&!document.hidden){rig.anchor=null;rig.e
 function mode(){
  if($('hands').checked)$('series').checked=true;
  $('sound').disabled=!$('hands').checked;
- txt('guide',$('hands').checked?'Karte direkt einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
+ txt('guide',$('hands').checked?'Karte ganz im Rahmen ausrichten. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
 }
 $('hands').onchange=mode;
 $('series').onchange=()=>{if(!$('series').checked)$('hands').checked=false;mode()};

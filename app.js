@@ -98,7 +98,7 @@ function rank(all,head,foot){
  if(name||number)found.push({c,score:(name?4:0)+(both?6:number?2:0)})
  }
  found.sort((a,b)=>b.score-a.score||b.c.n.length-a.c.n.length);
- return {sure:found[0]?.score===10&&found[1]?.score!==10&&numbers.length===1,rows:found.map(x=>x.c)}
+ return {sure:found[0]?.score===10&&found[1]?.score!==10&&numbers.length===1,rows:found.filter(x=>x.score>=Math.min(6,found[0].score)).map(x=>x.c)}
 }
 let matches=[],max=30;
 function results(){
@@ -191,12 +191,33 @@ async function scan(img){
  const [w,all]=await Promise.all([ocr(),index()]);msg('Lese Name und Nummer …');
  await w.setParameters({tessedit_pageseg_mode:'11'});
  const read=async(top,height)=>(await w.recognize(canvas,{rectangle:{left:0,top:Math.floor(canvas.height*top),width:canvas.width,height:Math.floor(canvas.height*height)}})).data;
- const head=await read(0,.27),foot=await read(.73,.27);
- return [rank(all,head.text,foot.text),head.confidence,foot.confidence]
+ let head=await read(0,.23),foot=await read(.76,.24);
+ let r=rank(all,head.text,foot.text);
+ if(!r.sure||head.confidence<65||foot.confidence<55){
+  const strip=async(x,y,width,height,mode)=>{
+   const part=document.createElement('canvas');
+   part.width=Math.round(width*canvas.width);part.height=Math.round(height*canvas.height);
+   part.getContext('2d').drawImage(canvas,-Math.round(canvas.width*x),-Math.round(canvas.height*y));
+   await w.setParameters({tessedit_pageseg_mode:mode});
+   return (await w.recognize(part)).data
+  };
+  const title=await strip(.054,.026,.72,.105,'7');
+  if(!/\d\s*[/|]\s*\w*\d/.test(foot.text)||foot.confidence<55){
+   const bottom=await strip(.01,.86,.98,.14,'6');
+   if(/\d\s*[/|]\s*\w*\d/.test(bottom.text))foot=bottom
+  }
+  const retry=rank(all,title.text,foot.text);
+  r=rank(all,head.text,foot.text);
+  if(retry.sure&&(!r.sure||title.confidence>head.confidence)||!r.sure&&retry.rows.length&&(!r.rows.length||retry.rows.length<r.rows.length)){
+   head=title;r=retry
+  }
+ }
+ r.note='Gelesen · '+(head.text.trim().replace(/\s+/g,' ').slice(0,42)||'Name unklar')+' · '+(foot.text.match(/[a-z]*\d+[a-z]?\s*[/|]\s*[a-z]*\d+/i)?.[0]||'Nummer unklar');
+ return [r,head.confidence,foot.confidence]
  };
  const [r,h,f]=await Promise.race([task(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Zeitüberschreitung bei der Erkennung.')),75000)})]);
  if(r.sure&&h>=65&&f>=55&&$('series').checked){await add(await getCard(r.rows[0].id),null)}
- else{msg('');await pick(r.sure&&h>=65&&f>=55?'Bitte Karte bestätigen.':'Unsichere Erkennung. Name, Edition und Nummer abgleichen.',r.rows)}
+ else{msg('');await pick(r.sure&&h>=65&&f>=55?'Bitte Karte bestätigen.':'Unsichere Erkennung. '+r.note,r.rows)}
  }catch(e){worker?.then(w=>w.terminate()).catch(()=>{});worker=null;msg('Scan nicht abgeschlossen.');await pick('Scan fehlgeschlagen. '+e.message+' Bitte manuell suchen.')}
  finally{clearTimeout(timer);lock(false);resume()}
 }

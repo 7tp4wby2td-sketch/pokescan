@@ -91,7 +91,7 @@ function index(){
  }).finally(()=>loading=null)
 }
 function rank(all,head,foot){
- const h=norm(head),numbers=Array.from(foot.matchAll(/([A-Za-z]{0,3}\d{1,4}[a-z]?)\s*[/|]\s*([a-z]{0,3}\d{1,4})/gi),m=>[num(m[1]),parseInt(m[2].replace(/\D/g,''))]);
+ const h=norm(head),numbers=Array.from(foot.replace(/(\d)\s*[/|]\s*(\d)/g,'$1/$2').replace(/([a-z]{2,})(?=\d{3}\/)/gi,'$1 ').matchAll(/([A-Za-z]{0,3}\d{1,4}[a-z]?)\s*[/|]\s*([a-z]{0,3}\d{1,4})/gi),m=>[num(m[1]),parseInt(m[2].replace(/\D/g,''))]);
  const found=[];
  for(const c of all){
  const name=c.n.length>=3&&h.includes(c.n),number=numbers.some(([n])=>n===c.no),both=numbers.some(([n,s])=>n===c.no&&s===Number(c.size));
@@ -109,9 +109,17 @@ function results(){
  });$('next').hidden=matches.length<=max
 }
 $('next').onclick=()=>{max+=30;results()};
+function lookup(all,input){
+ const parts=input.toLowerCase().replace(/\s*\/\s*/g,'/').trim().split(/\s+/).filter(Boolean);
+ return parts.length?all.filter(c=>parts.every(word=>{
+ const [a,b]=word.split('/'),q=norm(a);
+ if(b||/^\d+$/.test(a))return c.no===num(a)&&(!b||Number(c.size)===Number(b));
+ return c.n.includes(q)||norm(c.edition).includes(q)||c.no===num(a)||norm(c.id)===q
+ })):[]
+}
 function search(){
- const [a,b]=$('term').value.trim().split('/'),q=norm(a);
- matches=q&&catalog?catalog.filter(c=>(c.n.includes(q)||c.no===num(a)||norm(c.id)===q)&&(!b||Number(c.size)===Number(b))):[];
+ if(!catalog){txt('info',loading?'Katalog lädt …':'Katalog nicht verfügbar. Suche erneut öffnen.');return}
+ matches=lookup(catalog,$('term').value);
  max=30;results()
 }
 $('term').oninput=search;
@@ -119,7 +127,13 @@ async function pick(reason='',rows=[]){
  $('term').value='';txt('reason',reason);txt('heading',reason?'Treffer prüfen':'Kartensuche');txt('results','');txt('info','Lade deutschen Katalog …');$('next').hidden=true;$('picker').showModal();
  try{await index();if($('term').value)return search();matches=rows;max=30;results();if(!reason)txt('info',catalog.length.toLocaleString('de-DE')+' Karten im deutschen Katalog')}catch(e){txt('info',e.message)}
 }
-$('manual').onclick=()=>pick();
+$('manual').onclick=()=>{if(rig)stop();pick()};
+$('force').onclick=()=>{
+ if(!rig||busy||!$('video').videoWidth)return;
+ if(rig.held&&rig.success){signal('ok','Schon gespeichert','Erst Karte entfernen');return}
+ rig.held=true;rig.anchor=null;rig.emptyAt=null;
+ signal('wait','Scanne …','Karte ruhig halten');scan($('video'),rig)
+};
 function show(c,existing){
  current=c;editing=existing?c:null;txt('name',c.name);txt('subtitle',c.set+' · '+c.number);txt('meta','Deutsch · '+(c.year||'Jahr unbekannt')+' · '+(c.rarity||'Seltenheit unbekannt'));
  for(const k of ['variant','grade','qty'])$(k).value=c[k];
@@ -146,10 +160,10 @@ $('remove').onclick=async()=>{if(!busy&&confirm('Diesen Eintrag mit allen '+edit
 function lock(value){
  busy=value;for(const id of ['start','manual','photo','data','refresh','restore'])$(id).disabled=value;
  $('list').inert=value;
- if(rig){$('manual').disabled=$('data').disabled=$('photo').disabled=true;$('list').inert=true}
+ $('force').disabled=value;if(rig){$('data').disabled=$('photo').disabled=true;$('list').inert=true}
 }
 function stop(){
- endRig();$('hands').disabled=false;lock(busy);
+ $('force').hidden=true;endRig();$('hands').disabled=false;lock(busy);
  stream?.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;
  $('stop').hidden=$('frame').hidden=true;$('intro').hidden=false;txt('start','Kamera öffnen')
 }
@@ -192,12 +206,12 @@ async function scan(img,session=null){
  try{
  const canvas=crop(img);
  const task=async()=>{
- const [w,all]=await Promise.all([ocr(),index()]);msg('Lese Name und Nummer …');
+ const [w,all]=await Promise.all([ocr().catch(()=>{throw Error('Texterkennung konnte nicht geladen werden.')}),index()]);msg('Lese Name und Nummer …');
  await w.setParameters({tessedit_pageseg_mode:'11'});
  const read=async(top,height)=>(await w.recognize(canvas,{rectangle:{left:0,top:Math.floor(canvas.height*top),width:canvas.width,height:Math.floor(canvas.height*height)}})).data;
  let head=await read(0,.23),foot=await read(.76,.24);
  let r=rank(all,head.text,foot.text);
- if(!r.sure||head.confidence<65||foot.confidence<55){
+ if(!r.sure){
   const strip=async(x,y,width,height,mode)=>{
    const part=document.createElement('canvas');
    part.width=Math.round(width*canvas.width);part.height=Math.round(height*canvas.height);
@@ -217,11 +231,18 @@ async function scan(img,session=null){
   }
  }
  if(!r.sure){
+  await w.setParameters({tessedit_pageseg_mode:'6'});const band=await read(0,.14);
+  const titleText=head.text+' '+band.text;
+  const combined=rank(all,titleText,foot.text);
+  if(combined.sure){r=combined;head={text:titleText,confidence:band.confidence}}
+  else head={...head,text:titleText};
+ }
+ if(!r.sure){
   await w.setParameters({tessedit_pageseg_mode:'11',tessedit_char_whitelist:'0123456789/'});
   try{
    const corner=(await w.recognize(canvas,{rectangle:{left:0,top:Math.floor(canvas.height*.855),width:620,height:Math.floor(canvas.height*.14)}})).data;
    const candidate=rank(all,head.text,corner.text);
-   if(candidate.sure&&corner.confidence>=55&&!/\d\s*\/\s*\d/.test(foot.text)){r=candidate;foot=corner}
+   if(candidate.sure&&!/\d\s*\/\s*\d/.test(foot.text)){r=candidate;foot=corner}
   }finally{await w.setParameters({tessedit_char_whitelist:''})}
  }
  r.note='Gelesen · '+(head.text.trim().replace(/\s+/g,' ').slice(0,42)||'Name unklar')+' · '+(foot.text.match(/[a-z]*\d+[a-z]?\s*[/|]\s*[a-z]*\d+/i)?.[0]||'Nummer unklar');
@@ -229,15 +250,15 @@ async function scan(img,session=null){
  };
  const [r,h,f]=await Promise.race([task(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Zeitüberschreitung bei der Erkennung.')),75000)})]);
  if(session&&rig!==session)return;
- if(r.sure&&h>=65&&f>=55&&($('series').checked||session)){
+ if(r.sure&&($('series').checked||session)){
  const item=await getCard(r.rows[0].id);
  if(session&&rig!==session)return;
  await add(item,null);
  if(session)finishRig(session,item)
  }
- else if(session){msg('Unsicher · '+r.note);finishRig(session,null,'Erkennung unsicher')}
- else{msg('');await pick(r.sure&&h>=65&&f>=55?'Bitte Karte bestätigen.':'Unsichere Erkennung. '+r.note,r.rows)}
- }catch(e){worker?.then(w=>w.terminate()).catch(()=>{});worker=null;if(session){msg(e.message);finishRig(session,null,'Scan fehlgeschlagen');return}msg('Scan nicht abgeschlossen.');await pick('Scan fehlgeschlagen. '+e.message+' Bitte manuell suchen.')}
+ else if(session){msg('Unsicher · '+r.note);finishRig(session,null,r.note)}
+ else{msg('');await pick(r.sure?'Bitte Karte bestätigen.':'Unsichere Erkennung. '+r.note,r.rows)}
+ }catch(e){worker?.then(w=>w.terminate()).catch(()=>{});worker=null;if(session){msg(e.message);finishRig(session,null,e.message||'Texterkennung nicht geladen');return}msg('Scan nicht abgeschlossen.');await pick('Scan fehlgeschlagen. '+e.message+' Bitte manuell suchen.')}
  finally{clearTimeout(timer);lock(false);resume()}
 }
 let rig=null,audioCtx;
@@ -285,7 +306,7 @@ async function awake(r){
 function beginRig(){
  const c=document.createElement('canvas');c.width=42;c.height=58;
  const ctx=c.getContext('2d',{willReadFrequently:true}),r=rig={saved:0,skipped:0};
- $('scanner').classList.add('running');$('signal').hidden=false;
+ $('force').hidden=false; $('scanner').classList.add('running');$('signal').hidden=false;
  $('start').hidden=$('photo').hidden=true;
  $('scanner').scrollIntoView({block:'start'});awake(r);
  signal('wait','Kamera aktiv','Karte ruhig im Rahmen halten');
@@ -293,7 +314,7 @@ function beginRig(){
  r.loop=setInterval(()=>{
  if(busy||document.hidden||v.readyState<2||!v.videoWidth||document.querySelector('dialog[open]'))return;
  const event=detect(r,sample(v,ctx),performance.now());
- if(event==='ready')signal('ready','Bereit · Karte einlegen',r.saved+' gespeichert · '+r.skipped+' zur Seite gelegt');
+ if(event==='ready')r.success=false; if(event==='ready')signal('ready','Bereit · Karte einlegen',r.saved+' gespeichert · '+r.skipped+' zur Seite gelegt');
  if(event==='align')signal('wait','Karte ruhig liegen lassen','Automatische Aufnahme …');
  if(event==='scan'){
  signal('wait','Scanne …','Karte bis zum Signal liegen lassen.');
@@ -303,7 +324,7 @@ function beginRig(){
 }
 function finishRig(r,c,reason){
  if(rig!==r)return;
- if(c){r.saved++;signal('ok','✓ '+c.name+' · '+c.number,'Gespeichert als Neu · Karte herausnehmen')}
+ r.success=!!c;if(c){r.saved++;signal('ok','✓ '+c.name+' · '+c.number,'Gespeichert als Neu · Karte herausnehmen')}
  else{r.skipped++;signal('skip','Nicht gespeichert',reason+' · Karte separat ablegen')}
  beep(!!c)
 }

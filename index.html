@@ -10,7 +10,7 @@
 #signal[data-state="skip"]{background:#ffcb84}
 #signal[data-state="wait"]{background:#364d70;color:white}
 #scanner.running #frame{width:min(100%,32dvh);max-height:none;box-sizing:content-box;border:0;outline:2px solid #91fcdc}
-#scanner.running #mode,#scanner.running #guide,#scanner.running #manual,#scanner.running label:has(#series){display:none}
+#scanner.running #mode,#scanner.running #guide,#scanner.running label:has(#series){display:none}
 #scanner.running #stop{background:#ffffff24}
 #scanner.running{padding-top:14px}
 #scanner.running .pair{margin:5px 0}
@@ -25,17 +25,17 @@
 <path fill="#92fce2" d="M140 1l4 14 13 4-13 4-4 14-4-14-14-4 14-4ZM13 84l3 9 9 3-9 3-3 9-3-9-9-3 9-3Z"/></svg></div>
 <div id="signal" role="status" hidden></div><div id="frame" hidden><video id="video" playsinline muted autoplay></video></div>
 <div id="mode"><label><input id="hands" type="checkbox" checked> Freihand · Halter</label><label><input id="sound" type="checkbox" checked> Ton</label></div>
-<div class="pair"><button class="mint" id="start">Kamera öffnen</button><button id="stop" hidden>Beenden</button><button id="photo">Foto wählen</button></div>
+<div class="pair"><button class="mint" id="start">Kamera öffnen</button><button id="force" hidden>Jetzt scannen</button><button id="stop" hidden>Beenden</button><button id="photo">Foto wählen</button></div>
 <input type="file" id="file" accept="image/*" hidden multiple>
-<div class="pair"><label><input id="series" type="checkbox" checked> Serien-Scan</label><button id="manual">+ Karte suchen</button></div>
+<div class="pair"><label><input id="series" type="checkbox" checked> Serien-Scan</label><button id="manual">Katalog durchsuchen</button></div>
 <div id="guide">Karte direkt einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.</div></section>
 <p role="status" id="msg"></p>
-<h2>Meine Sammlung</h2><input id="query" type="search" placeholder="Name, Edition oder Nummer suchen" aria-label="Sammlung durchsuchen">
+<h2>Meine Sammlung</h2><input id="query" type="search" placeholder="Nur eigene Sammlung filtern" aria-label="Sammlung durchsuchen">
 <div class="pair"><select id="filter" aria-label="Filtern"><option>Alle Karten</option><option>Duplikate</option><option>Ohne Preis</option><option>Unbestimmt</option><option>Normal</option><option>Holo</option><option>Reverse-Holo</option></select><select id="sort" aria-label="Sortieren"><option>Zuletzt erfasst</option><option>Name A–Z</option><option>Wert absteigend</option><option>Anzahl absteigend</option></select></div>
 <div id="list"></div><button hidden id="more">Weitere anzeigen</button>
 </main>
 <dialog id="picker"><button class="close">×</button><h2 id="heading">Kartensuche</h2><p id="reason"></p>
-<input type="search" id="term" placeholder="Name oder Nummer, z. B. 4/102" aria-label="TCGdex durchsuchen"><p id="info"></p><div id="results"></div><button id="next" hidden>Weitere Treffer</button></dialog>
+<input type="search" id="term" placeholder="z. B. Wablu 081/103" aria-label="TCGdex durchsuchen"><p id="info"></p><div id="results"></div><button id="next" hidden>Weitere Treffer</button></dialog>
 <dialog id="details"><button class="close">×</button><h2 id="name"></h2><p id="subtitle"></p><p id="meta"></p>
 <form id="edit"><label>Variante<select id="variant"><option>Unbestimmt</option><option>Normal</option><option>Holo</option><option>Reverse-Holo</option><option>Andere</option></select></label>
 <label>Druck<select id="print"></select></label><label>Zustand<select id="grade"><option>Ungeprüft</option><option>Neu</option><option>Mint</option><option>Near Mint</option><option>Excellent</option><option>Good</option><option>Light Played</option><option>Played</option><option>Poor</option></select></label>
@@ -48,4 +48,4 @@
 <h3>Scannen</h3><p>Die erste Karte darf beim Start schon im Halter liegen. Grün bedeutet gespeichert, Orange bedeutet separat ablegen und später prüfen. Erst nach dem Signal herausnehmen und vor der nächsten Karte auf „Bereit“ warten. Neu ist deine Vorgabe zum Zustand. Für Einzelaufnahmen Freihand ausschalten.</p><p>Deutsche Karten formatfüllend im Rahmen ausrichten und pro Karte einmal auslösen. Bei Fotos möglichst eng zuschneiden. Serien-Scan speichert eindeutige Treffer automatisch, auch bei unbekannter Folie. Tippe auf einen Eintrag, um Variante und Zustand zu prüfen. Ein einzelnes Foto zeigt Glanz und Schäden oft unzuverlässig.</p>
 <h3>Speicher & Datenschutz</h3><p>Nur auf diesem Gerät im aktuellen Browser gespeichert. Regelmäßig sichern, besonders vor dem Löschen von Websitedaten. Fotos werden lokal verarbeitet und nicht hochgeladen. Die App lädt OCR über jsDelivr und fragt Kartendaten per ID bei TCGdex ab. Internet erforderlich.</p>
 <h3>Werte</h3><p>Cardmarket-Trend über <a href="https://tcgdex.dev/markets-prices">TCGdex</a> in Euro, ohne Anpassung an Sprache und Zustand. Nur eindeutig zuordenbare Preise fließen ein. Bei mehreren Drucken bitte den passenden auswählen. Jahr laut Edition. Unabhängiges Fanprojekt.</p></dialog>
-<script src="app.js?v=5"></script></body></html>
+<script src="app.js?v=6"></script></body></html>

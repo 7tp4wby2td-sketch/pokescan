@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PokéScan</title><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon.png"><link rel="icon" href="icon.png">
+<meta name="theme-color" content="#172440"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="style.css"></head>
+<body><header><img src="icon.png" width="38" alt="">PokéScan <button id="data">Daten & Hilfe</button></header>
+<main><div class="stats"><div>Karten<strong id="count">0</strong></div><div>Verschiedene<strong id="unique">0</strong></div><div>Sammlungswert<strong id="total">–</strong></div></div><small id="missing"></small>
+<section id="scanner">
+<div id="intro"><div><h1>Karte scannen</h1><p>Vorderseite gerade halten.<br>Spiegelungen vermeiden.</p></div>
+<svg viewBox="0 0 170 150" width="145" aria-hidden="true">
+<g transform="rotate(19 100 80)"><rect x="64" y="15" rx="8" width="86" height="119" fill="#ec896d" stroke="#ffdbaa" stroke-width="4"/><circle cx="107" cy="74" r="24" fill="none" stroke="#fff1ce" stroke-width="6"/></g>
+<g transform="rotate(-11 70 76)"><rect x="25" y="15" width="88" height="121" rx="8" fill="#fff6da" stroke="#ffca64" stroke-width="5"/><path d="M34 38H104V91H34Z" fill="#8debd9"/><circle cx="84" cy="55" r="11" fill="#fff9d6"/><path d="M34 77L54 53 89 91H34" fill="#4886bc"/><path d="M34 91L79 65 104 83V91" fill="#296284"/><path d="M35 28H76M35 104H100M35 115H79" stroke="#243754" stroke-width="5"/></g>
+<path fill="#92fce2" d="M140 1l4 14 13 4-13 4-4 14-4-14-14-4 14-4ZM13 84l3 9 9 3-9 3-3 9-3-9-9-3 9-3Z"/></svg></div>
+<div id="frame" hidden><video id="video" playsinline muted autoplay></video></div>
+<div class="pair"><button class="mint" id="start">Kamera öffnen</button><button id="stop" hidden>Beenden</button><button id="photo">Foto wählen</button></div>
+<input type="file" id="file" accept="image/*" hidden multiple>
+<div class="pair"><label><input id="series" type="checkbox" checked> Serien-Scan</label><button id="manual">+ Karte suchen</button></div>
+<div id="guide">Eindeutige Treffer direkt speichern. Variante bei Bedarf später ergänzen.</div></section>
+<p role="status" id="msg"></p>
+<h2>Meine Sammlung</h2><input id="query" type="search" placeholder="Name, Edition oder Nummer suchen" aria-label="Sammlung durchsuchen">
+<div class="pair"><select id="filter" aria-label="Filtern"><option>Alle Karten</option><option>Duplikate</option><option>Ohne Preis</option><option>Unbestimmt</option><option>Normal</option><option>Holo</option><option>Reverse-Holo</option></select><select id="sort" aria-label="Sortieren"><option>Zuletzt erfasst</option><option>Name A–Z</option><option>Wert absteigend</option><option>Anzahl absteigend</option></select></div>
+<div id="list"></div><button hidden id="more">Weitere anzeigen</button>
+</main>
+<dialog id="picker"><button class="close">×</button><h2 id="heading">Kartensuche</h2><p id="reason"></p>
+<input type="search" id="term" placeholder="Name oder Nummer, z. B. 4/102" aria-label="TCGdex durchsuchen"><p id="info"></p><div id="results"></div><button id="next" hidden>Weitere Treffer</button></dialog>
+<dialog id="details"><button class="close">×</button><h2 id="name"></h2><p id="subtitle"></p><p id="meta"></p>
+<form id="edit"><label>Variante<select id="variant"><option>Unbestimmt</option><option>Normal</option><option>Holo</option><option>Reverse-Holo</option><option>Andere</option></select></label>
+<label>Druck<select id="print"></select></label><label>Zustand<select id="grade"><option>Ungeprüft</option><option>Mint</option><option>Near Mint</option><option>Excellent</option><option>Good</option><option>Light Played</option><option>Played</option><option>Poor</option></select></label>
+<label>Anzahl<input type="number" inputmode="numeric" id="qty" min="1" max="999999" required></label>
+<p id="pricing"></p><button class="primary">Speichern</button></form>
+<button id="remove">Eintrag löschen</button></dialog>
+<dialog id="help"><button class="close">×</button><h2>Daten & Hilfe</h2>
+<button class="primary" id="backup">Sicherung speichern (.json)</button><button id="restore">Sicherung wiederherstellen</button><input id="import" type="file" accept=".json,application/json" hidden><button id="excel">Excel exportieren (.xlsx)</button><button id="refresh">Preise aktualisieren</button><p id="progress"></p>
+<h3>Auf dem iPhone</h3><p>In Safari über „Teilen“ → „Zum Home-Bildschirm“ installieren. Am besten vor dem ersten Scan. App und Safari können getrennte Speicher verwenden. Vor einem Wechsel sichern und danach importieren.</p>
+<h3>Scannen</h3><p>Deutsche Karten formatfüllend im Rahmen ausrichten und pro Karte einmal auslösen. Bei Fotos möglichst eng zuschneiden. Serien-Scan speichert eindeutige Treffer automatisch, auch bei unbekannter Folie. Tippe auf einen Eintrag, um Variante und Zustand zu prüfen. Ein einzelnes Foto zeigt Glanz und Schäden oft unzuverlässig.</p>
+<h3>Speicher & Datenschutz</h3><p>Nur auf diesem Gerät im aktuellen Browser gespeichert. Regelmäßig sichern, besonders vor dem Löschen von Websitedaten. Fotos werden lokal verarbeitet und nicht hochgeladen. Die App lädt OCR über jsDelivr und fragt Kartendaten per ID bei TCGdex ab. Internet erforderlich.</p>
+<h3>Werte</h3><p>Cardmarket-Trend über <a href="https://tcgdex.dev/markets-prices">TCGdex</a> in Euro, ohne Anpassung an Sprache und Zustand. Nur eindeutig zuordenbare Preise fließen ein. Bei mehreren Drucken bitte den passenden auswählen. Jahr laut Edition. Unabhängiges Fanprojekt.</p></dialog>
+<script src="app.js"></script></body></html>

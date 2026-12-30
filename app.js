@@ -1,0 +1,239 @@
+'use strict';
+const $=id=>document.getElementById(id), txt=(id,s)=>$(id).textContent=s, msg=s=>txt('msg',s);
+const norm=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,''), num=s=>norm(s).replace(/^([a-z]*)0+(?=\d)/,'$1');
+const euro=v=>v==null?'Preis fehlt':v.toLocaleString('de-DE',{style:'currency',currency:'EUR'});
+const variants=['Unbestimmt','Normal','Holo','Reverse-Holo','Andere'], grades=Array.from($('grade').options,o=>o.value);
+function price(c){
+ if(c.print)return c.prints.find(x=>x.id===c.print&&x.type===c.variant)?.value??null;
+ if(c.variant==='Unbestimmt'||c.variant==='Andere')return null;
+ if(c.prints.filter(x=>x.type===c.variant).length>1)return null;
+ const single=c.prints.find(x=>x.type===c.variant);
+ if(single)return single.value;
+ if(c.variant==='Normal')return c.normal;
+ if(c.variant==='Holo')return c.holo;
+ return null;
+}
+function prices(d){
+ const p=d.pricing?.cardmarket,v=d.variants||{},ok=x=>p?.unit==='EUR'&&Number.isFinite(x)&&x>0?x:null;
+ const prints=(d.variants_detailed||[]).filter(x=>x.variantId&&(!x.size||x.size==='Standard')).map((x,i)=>{
+ const quote=x.pricing?.cardmarket,t=norm(x.type),type=t.includes('reverse')?'Reverse-Holo':t==='holo'?'Holo':t==='normal'?'Normal':'Andere';
+ const label=[x.type,x.subtype,...(Array.isArray(x.stamp)?x.stamp:[])].filter(Boolean).join(' · ');
+ return {type,id:x.variantId,label:label||'Druck '+(i+1),value:quote?.unit==='EUR'&&Number.isFinite(quote.trend)&&quote.trend>0?quote.trend:null,date:String(quote?.updated||'').slice(0,10)}
+ });
+ return {prints,normal:v.normal?ok(p?.trend):null,holo:v.holo?(v.normal?(v.reverse?null:ok(p?.['trend-holo'])):ok(p?.trend)):null,date:String(p?.updated||'').slice(0,10)}
+}
+const key=c=>JSON.stringify([c.id,c.variant,c.grade,c.print]);
+let cards=[],db,limit=60,busy=false,editing=null,current,stream,worker,catalog,loading,queue=[];
+const ready=new Promise((resolve,reject)=>{
+ const r=indexedDB.open('pokescan-collection',1);
+ r.onupgradeneeded=()=>r.result.createObjectStore('local');
+ r.onerror=()=>reject(r.error);
+ r.onsuccess=()=>{db=r.result;const q=db.transaction('local').objectStore('local').get('cards');
+ q.onsuccess=()=>{cards=q.result||[];render();resolve()};q.onerror=()=>reject(q.error)}
+});
+ready.catch(()=>msg('Lokaler Speicher nicht verfügbar. Bitte Safari außerhalb der Privatansicht öffnen.'));
+async function save(rows){
+ await ready;
+ const previous=cards;
+ await new Promise((resolve,reject)=>{
+ const tx=db.transaction('local','readwrite'),s=tx.objectStore('local'),r=s.get('cards');
+ r.onsuccess=()=>{if(JSON.stringify(r.result||[])!==JSON.stringify(previous))tx.abort();else s.put(rows,'cards')};
+ tx.oncomplete=resolve;tx.onabort=()=>reject(Error('Speicher voll oder in anderem Tab geändert. Bitte neu laden.'))
+ });cards=rows;render();
+}
+function merge(rows,c){
+ const same=rows.find(x=>key(x)===key(c)),qty=c.qty+(same?.qty||0);
+ if(qty>999999)throw Error('Anzahl zu groß.');
+ return [{...c,qty},...rows.filter(x=>key(x)!==key(c))];
+}
+function row(parent,a,b,c,d,fn){
+ const button=document.createElement('button');button.className='row';
+ for(const [big,sub] of [[a,b],[c,d]]){
+ const span=document.createElement('span'),sm=document.createElement('small');span.textContent=big;sm.textContent=sub;span.append(sm);button.append(span)}
+ button.onclick=fn;$(parent).append(button)
+}
+function render(){
+ let count=0,total=0,unknown=0,ids=new Map();
+ for(const c of cards){count+=c.qty;ids.set(c.id,(ids.get(c.id)||0)+c.qty);if(price(c)==null)unknown+=c.qty;else total+=Math.round(price(c)*100)*c.qty}
+ txt('count',count);txt('unique',ids.size);txt('total',unknown===count?'–':euro(total/100));txt('missing',unknown?unknown+' ohne Preis · Teilwert':'');
+ const f=$('filter').selectedIndex,q=norm($('query').value);
+ const rows=cards.filter(c=>norm([c.name,c.set,c.number,c.id,c.year,c.rarity].join(' ')).includes(q)&&(!f||(f===1?ids.get(c.id)>1:f===2?price(c)==null:c.variant===$('filter').value)));
+ const sorter=[null,(a,b)=>a.name.localeCompare(b.name,'de'),(a,b)=>price(b)*b.qty-price(a)*a.qty,(a,b)=>b.qty-a.qty][$('sort').selectedIndex];
+ if(sorter)rows.sort(sorter);
+ txt('list',cards.length&&!rows.length?'Keine passenden Karten.':'');
+ for(const c of rows.slice(0,limit))row('list',c.name,c.set+' · '+c.number+' · '+(c.prints.find(x=>x.id===c.print)?.label||c.variant),c.qty+' ×',price(c)==null?'Preis fehlt':euro(price(c)*c.qty),()=>show(c,true));
+ $('more').hidden=rows.length<=limit
+}
+for(const id of ['query','filter','sort'])$(id).oninput=()=>{limit=60;render()};
+$('more').onclick=()=>{limit+=60;render()};
+async function api(path){
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),30000);
+ try{const res=await fetch('https://api.tcgdex.net/v2/de/'+path,{signal:ctrl.signal,credentials:'omit'});
+ if(!res.ok)throw Error();return await res.json()}catch{throw Error('TCGdex nicht erreichbar. Internet prüfen und erneut versuchen.')}finally{clearTimeout(timer)}
+}
+const sets=new Map(),details=new Map();
+async function setInfo(id){if(!sets.has(id))sets.set(id,await api('sets/'+encodeURIComponent(id)));return sets.get(id)}
+async function getCard(id){
+ if(details.has(id))return details.get(id);
+ const d=await api('cards/'+encodeURIComponent(id)),v=d.variants||{};
+ let year='';try{year=(await setInfo(d.set.id)).releaseDate?.slice(0,4)||''}catch{}
+ const types=[v.normal&&'Normal',v.holo&&'Holo',v.reverse&&'Reverse-Holo'].filter(Boolean);
+ const c={id:d.id,name:d.name,set:d.set.name,number:String(d.localId)+(d.set.cardCount?.official?'/'+d.set.cardCount.official:''),year,rarity:d.rarity||'',variant:types.length===1&&!v.firstEdition&&!v.wPromo?types[0]:variants[0],grade:grades[0],qty:1,print:"",...prices(d)};
+ details.set(id,c);return c
+}
+function index(){
+ if(catalog)return Promise.resolve(catalog);
+ return loading??=Promise.all([api('cards'),api('sets')]).then(([all,list])=>{
+ const map=new Map(list.map(s=>[s.id,s]));
+ if(!all.length||!list.length)throw Error('Leerer Katalog.');
+ return catalog=all.map(c=>{const s=map.get(c.id.slice(0,c.id.lastIndexOf('-')));
+ return {...c,n:norm(c.name),no:num(c.localId),edition:s?.name||c.id,size:s?.cardCount?.official}})
+ }).finally(()=>loading=null)
+}
+function rank(all,head,foot){
+ const h=norm(head),numbers=Array.from(foot.matchAll(/([A-Za-z]{0,3}\d{1,4}[a-z]?)\s*[/|]\s*([a-z]{0,3}\d{1,4})/gi),m=>[num(m[1]),parseInt(m[2].replace(/\D/g,''))]);
+ const found=[];
+ for(const c of all){
+ const name=c.n.length>=3&&h.includes(c.n),number=numbers.some(([n])=>n===c.no),both=numbers.some(([n,s])=>n===c.no&&s===Number(c.size));
+ if(name||number)found.push({c,score:(name?4:0)+(both?6:number?2:0)})
+ }
+ found.sort((a,b)=>b.score-a.score||b.c.n.length-a.c.n.length);
+ return {sure:found[0]?.score===10&&found[1]?.score!==10&&numbers.length===1,rows:found.map(x=>x.c)}
+}
+let matches=[],max=30;
+function results(){
+ txt('results','');txt('info',matches.length?matches.length+' Treffer':'Kein Treffer. Name oder Nummer eingeben.');
+ for(const c of matches.slice(0,max))row('results',c.name,c.edition,c.localId+(c.size?'/'+c.size:''),'DE',async()=>{
+ if(busy)return;lock(true);
+ try{txt('info','Lade Kartendaten …');const item=await getCard(c.id);$('picker').close();show(item,false)}catch(e){txt('info',e.message)}finally{lock(false)}
+ });$('next').hidden=matches.length<=max
+}
+$('next').onclick=()=>{max+=30;results()};
+function search(){
+ const [a,b]=$('term').value.trim().split('/'),q=norm(a);
+ matches=q&&catalog?catalog.filter(c=>(c.n.includes(q)||c.no===num(a)||norm(c.id)===q)&&(!b||Number(c.size)===Number(b))):[];
+ max=30;results()
+}
+$('term').oninput=search;
+async function pick(reason='',rows=[]){
+ $('term').value='';txt('reason',reason);txt('heading',reason?'Treffer prüfen':'Kartensuche');txt('results','');txt('info','Lade deutschen Katalog …');$('next').hidden=true;$('picker').showModal();
+ try{await index();if($('term').value)return search();matches=rows;max=30;results();if(!reason)txt('info',catalog.length.toLocaleString('de-DE')+' Karten im deutschen Katalog')}catch(e){txt('info',e.message)}
+}
+$('manual').onclick=()=>pick();
+function show(c,existing){
+ current=c;editing=existing?c:null;txt('name',c.name);txt('subtitle',c.set+' · '+c.number);txt('meta','Deutsch · '+(c.year||'Jahr unbekannt')+' · '+(c.rarity||'Seltenheit unbekannt'));
+ for(const k of ['variant','grade','qty'])$(k).value=c[k];
+ $('remove').hidden=!editing;printOptions(c.print);quote();$('details').showModal()
+}
+function printOptions(id){
+ const sel=$('print');sel.replaceChildren(new Option('Nicht festgelegt',''));
+ for(const x of current.prints)if(x.type===$('variant').value)sel.add(new Option(x.label,x.id));
+ sel.value=id;sel.parentElement.hidden=sel.options.length<=1
+}
+function quote(){
+ const date=current.prints.find(x=>x.id===$('print').value)?.date||current.date;
+ const p=price({...current,print:$('print').value,variant:$('variant').value});txt('pricing',p==null?'Kein eindeutiger Preis verfügbar.':'Cardmarket-Trend · '+euro(p)+' pro Karte · '+euro(p*Number($('qty').value))+' gesamt'+(date?' · '+date:''))
+}
+$('variant').onchange=()=>{printOptions('');quote()};$('print').onchange=$('qty').oninput=quote;
+async function add(c,old){
+ await save(merge(cards.filter(x=>x!==old),c));msg(c.name+' · '+c.number+' gespeichert · '+(c.variant==='Unbestimmt'?'Variante prüfen':c.variant)+' · '+euro(price(c)))
+}
+$('edit').onsubmit=async e=>{
+ e.preventDefault();if(busy)return;lock(true);
+ try{await add({...current,print:$('print').value,variant:$('variant').value,grade:$('grade').value,qty:Number($('qty').value)},editing);$('details').close()}catch(e){alert(e.message)}finally{lock(false);resume()}
+};
+$('remove').onclick=async()=>{if(!busy&&confirm('Diesen Eintrag mit allen '+editing.qty+' Exemplaren löschen?')){try{await save(cards.filter(x=>x!==editing));$('details').close();msg('Eintrag gelöscht.')}catch(e){alert(e.message)}}};
+function lock(value){
+ busy=value;for(const id of ['start','manual','photo','data','refresh','restore'])$(id).disabled=value;
+ $('list').inert=value
+}
+function stop(){
+ stream?.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;
+ $('stop').hidden=$('frame').hidden=true;$('intro').hidden=false;txt('start','Kamera öffnen')
+}
+$('stop').onclick=stop;window.addEventListener('pagehide',stop);
+$('start').onclick=async()=>{
+ if(stream){if($('video').videoWidth)await scan($('video'));return}
+ lock(true);
+ try{
+ stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1920}},audio:false});
+ $('video').srcObject=stream;$('stop').hidden=$('frame').hidden=false;$('intro').hidden=true;await $('video').play();txt('start','Auslösen');msg('Karte in den Rahmen legen.');index().catch(()=>{});ocr().catch(()=>{})
+ }catch{stop();msg('Kamera nicht verfügbar. Safari-Kamerazugriff erlauben oder Foto wählen.')}finally{lock(false)}
+};
+$('photo').onclick=()=>$('file').click();
+$('file').onchange=e=>{queue=Array.from(e.target.files);e.target.value='';resume()};
+async function resume(){
+ if(!queue.length||busy||document.querySelector('dialog[open]'))return;
+ const url=URL.createObjectURL(queue.shift()),img=new Image();img.src=url;lock(true);
+ try{await img.decode();await scan(img)}catch{msg('Bild nicht lesbar. Bitte JPG oder PNG wählen.');lock(false);resume()}finally{URL.revokeObjectURL(url)}
+}
+document.querySelectorAll('dialog').forEach(d=>{d.querySelector('.close').onclick=()=>d.close();d.onclose=()=>setTimeout(resume,50)});
+function script(src){
+ return new Promise((ok,fail)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>fail(Error('Bibliothek konnte nicht geladen werden.'));document.head.append(s)})
+}
+function ocr(){
+ return worker??=(async()=>{
+ if(!window.Tesseract)await script('https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js');
+ return Tesseract.createWorker('deu',1,{workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/worker.min.js',corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@6.0.0',langPath:'https://cdn.jsdelivr.net/npm/@tesseract.js-data/deu@1.0.0/4.0.0_best_int'})
+ })().catch(e=>{worker=null;throw e})
+}
+function crop(img){
+ const w=img.videoWidth||img.naturalWidth,h=img.videoHeight||img.naturalHeight,live=!!img.videoWidth;
+ const cw=live?Math.min(w,h*63/88):w,ch=live?cw*88/63:h;
+ const canvas=document.createElement('canvas');canvas.width=1300;canvas.height=Math.min(2400,Math.round(1300*ch/cw));
+ const ctx=canvas.getContext('2d');ctx.filter='grayscale(1) contrast(155%)';ctx.drawImage(img,(w-cw)/2,(h-ch)/2,cw,ch,0,0,canvas.width,canvas.height);return canvas
+}
+async function scan(img){
+ lock(true);msg('Lade Texterkennung und Katalog …');let timer;
+ try{
+ const canvas=crop(img);
+ const task=async()=>{
+ const [w,all]=await Promise.all([ocr(),index()]);msg('Lese Name und Nummer …');
+ await w.setParameters({tessedit_pageseg_mode:'11'});
+ const read=async(top,height)=>(await w.recognize(canvas,{rectangle:{left:0,top:Math.floor(canvas.height*top),width:canvas.width,height:Math.floor(canvas.height*height)}})).data;
+ const head=await read(0,.27),foot=await read(.73,.27);
+ return [rank(all,head.text,foot.text),head.confidence,foot.confidence]
+ };
+ const [r,h,f]=await Promise.race([task(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Zeitüberschreitung bei der Erkennung.')),75000)})]);
+ if(r.sure&&h>=65&&f>=55&&$('series').checked){await add(await getCard(r.rows[0].id),null)}
+ else{msg('');await pick(r.sure&&h>=65&&f>=55?'Bitte Karte bestätigen.':'Unsichere Erkennung. Name, Edition und Nummer abgleichen.',r.rows)}
+ }catch(e){worker?.then(w=>w.terminate()).catch(()=>{});worker=null;msg('Scan nicht abgeschlossen.');await pick('Scan fehlgeschlagen. '+e.message+' Bitte manuell suchen.')}
+ finally{clearTimeout(timer);lock(false);resume()}
+}
+$('series').onchange=()=>txt('guide',$('series').checked?'Eindeutige Treffer direkt speichern. Variante bei Bedarf später ergänzen.':'Jede Karte vor dem Speichern prüfen.');
+$('data').onclick=()=>$('help').showModal();
+function download(blob,ext){
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='PokeScan-'+new Date().toISOString().slice(0,10)+ext;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+}
+$('backup').onclick=()=>download(new Blob([JSON.stringify({pokescan:1,cards})],{type:'application/json'}),'.json');
+function valid(c){
+ return c&&typeof c.print==='string'&&Array.isArray(c.prints)&&c.prints.every(x=>x&&typeof x.id==='string'&&typeof x.label==='string'&&typeof x.date==='string'&&variants.includes(x.type)&&(x.value===null||Number.isFinite(x.value)&&x.value>0))&&['id','name','number','set','year','rarity','date'].every(k=>typeof c[k]==='string'&&c[k].length<300)&&/^[\w.-]+$/.test(c.id)&&c.name&&variants.includes(c.variant)&&grades.includes(c.grade)&&Number.isInteger(c.qty)&&c.qty>0&&c.qty<=999999&&[c.normal,c.holo].every(x=>x===null||Number.isFinite(x)&&x>0)
+}
+$('restore').onclick=()=>$('import').click();
+$('import').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';if(!file)return;
+ try{const b=JSON.parse(await file.text());
+ if(b.pokescan!==1||!Array.isArray(b.cards)||!b.cards.every(valid)||new Set(b.cards.map(key)).size!==b.cards.length)throw Error('Ungültige Sicherung.');
+ if(confirm('Die aktuelle Sammlung durch '+b.cards.length+' gesicherte Einträge ersetzen?')){await save(b.cards);txt('progress','Sammlung wiederhergestellt.')}}
+ catch(e){txt('progress','Import fehlgeschlagen. '+e.message)}
+};
+$('refresh').onclick=async()=>{
+ lock(true);details.clear();let failed=0,i=0;const cache=new Map();
+ try{for(const id of new Set(cards.map(c=>c.id))){
+ if(!$('help').open)break;
+ txt('progress','Aktualisiere Karte '+(++i)+' von '+new Set(cards.map(c=>c.id)).size+' … Schließen zum Stoppen.');
+ try{cache.set(id,prices(await api('cards/'+encodeURIComponent(id))))}catch{failed++;if(failed>=3)break}
+ await new Promise(r=>setTimeout(r,220))
+ }
+ await save(cards.map(c=>({...c,...cache.get(c.id)})));txt('progress',cache.size+' aktualisiert. '+failed+' Abrufe fehlgeschlagen. Übrige Werte unverändert.')}
+ catch(e){alert(e.message)}finally{lock(false)}
+};
+$('excel').onclick=async()=>{
+ try{if(!window.XLSX)await script('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+ const rows=[['Name','Edition','Jahr','Nummer','Sprache','Seltenheit','Variante','Druck','Zustand','Anzahl','Trend EUR','Wert EUR','Preisstand','TCGdex-ID'],...cards.map(c=>[c.name,c.set,c.year,c.number,'Deutsch',c.rarity,c.variant,c.prints.find(x=>x.id===c.print)?.label||"",c.grade,c.qty,price(c)??'Nicht verfügbar',price(c)==null?null:Math.round(price(c)*100)*c.qty/100,c.prints.find(x=>x.id===c.print)?.date||c.date,c.id])];
+ const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet(rows);ws['!cols']=[28,32,9,16,12,24,18,32,18,10,19,15,16,20].map(wch=>({wch}));ws['!autofilter']={ref:ws['!ref']};
+ XLSX.utils.book_append_sheet(wb,ws,'Sammlung');download(new Blob([XLSX.write(wb,{bookType:'xlsx',type:'array'})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),'.xlsx')
+ }catch(e){txt('progress','Excel-Export fehlgeschlagen. '+e.message)}
+};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+

@@ -216,6 +216,14 @@ async function scan(img,session=null){
    head=title;r=retry
   }
  }
+ if(!r.sure){
+  await w.setParameters({tessedit_pageseg_mode:'11',tessedit_char_whitelist:'0123456789/'});
+  try{
+   const corner=(await w.recognize(canvas,{rectangle:{left:0,top:Math.floor(canvas.height*.855),width:620,height:Math.floor(canvas.height*.14)}})).data;
+   const candidate=rank(all,head.text,corner.text);
+   if(candidate.sure&&corner.confidence>=55&&!/\d\s*\/\s*\d/.test(foot.text)){r=candidate;foot=corner}
+  }finally{await w.setParameters({tessedit_char_whitelist:''})}
+ }
  r.note='Gelesen · '+(head.text.trim().replace(/\s+/g,' ').slice(0,42)||'Name unklar')+' · '+(foot.text.match(/[a-z]*\d+[a-z]?\s*[/|]\s*[a-z]*\d+/i)?.[0]||'Nummer unklar');
  return [r,head.confidence,foot.confidence]
  };
@@ -257,21 +265,16 @@ function diff(a,b){
  let d=0;for(let i=0;i<a.a.length;i++)d+=Math.abs(a.a[i]-b.a[i]);return d/a.a.length
 }
 function detect(r,s,t){
- if(!r.base){
- if(s.edge>5||s.contrast>22){r.anchor=null;return 'clear'}
- if(!r.anchor||diff(s,r.anchor)>5){r.anchor=s;r.since=t;return}
- if(t-r.since<650)return;
- r.base=s;r.anchor=null;r.held=false;return 'ready'
- }
- const empty=s.edge<=Math.max(4,r.base.edge+2)&&s.contrast<=Math.max(15,r.base.contrast+6)&&diff(s,r.base)<30;
+ const empty=s.edge<4.2&&s.contrast<19;
+ if(!r.started){r.started=true;if(empty)return 'ready'}
  if(r.held){
  if(!empty){r.emptyAt=null;return}
  r.emptyAt??=t;
  if(t-r.emptyAt<190)return;
  r.held=false;r.emptyAt=null;r.anchor=null;return 'ready'
  }
- const present=!empty&&s.edge>Math.max(4.5,r.base.edge+2)&&s.contrast>13&&diff(s,r.base)>15;
- if(!present){const was=r.anchor;r.anchor=null;if(was)return 'ready';return}
+ const present=s.edge>=4.5&&s.contrast>=13;
+ if(!present){const was=r.anchor;r.anchor=null;if(was||!r.ready){r.ready=true;return 'ready'}return}
  if(!r.anchor||diff(r.anchor,s)>7){r.anchor=s;r.since=t;return 'align'}
  if(t-r.since<480)return;
  r.held=true;r.anchor=null;return 'scan'
@@ -285,12 +288,11 @@ function beginRig(){
  $('scanner').classList.add('running');$('signal').hidden=false;
  $('start').hidden=$('photo').hidden=true;
  $('scanner').scrollIntoView({block:'start'});awake(r);
- signal('wait','Halter leer lassen','Hintergrund wird eingemessen …');
+ signal('wait','Kamera aktiv','Karte ruhig im Rahmen halten');
  const v=$('video');
  r.loop=setInterval(()=>{
  if(busy||document.hidden||v.readyState<2||!v.videoWidth||document.querySelector('dialog[open]'))return;
  const event=detect(r,sample(v,ctx),performance.now());
- if(event==='clear')signal('skip','Halter leeren','Matten, einfarbigen Hintergrund verwenden.');
  if(event==='ready')signal('ready','Bereit · Karte einlegen',r.saved+' gespeichert · '+r.skipped+' zur Seite gelegt');
  if(event==='align')signal('wait','Karte ruhig liegen lassen','Automatische Aufnahme …');
  if(event==='scan'){
@@ -317,7 +319,7 @@ document.onvisibilitychange=()=>{if(rig&&!document.hidden){rig.anchor=null;rig.e
 function mode(){
  if($('hands').checked)$('series').checked=true;
  $('sound').disabled=!$('hands').checked;
- txt('guide',$('hands').checked?'Mit leerem Halter starten. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
+ txt('guide',$('hands').checked?'Karte direkt einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
 }
 $('hands').onchange=mode;
 $('series').onchange=()=>{if(!$('series').checked)$('hands').checked=false;mode()};

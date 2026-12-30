@@ -250,6 +250,10 @@ async function focusRead(w,canvas,all){
 }
 
 async function scan(img,session=null){
+ if(session){
+  session.attempts++;
+  txt('attempt','Dauerscan · Versuch '+session.attempts+' · '+session.saved+' gespeichert');
+ }
  lock(true);msg('Lade Texterkennung und Katalog …');let timer;
  try{
  const canvas=crop(img);
@@ -318,10 +322,13 @@ async function scan(img,session=null){
  await add(item,null);
  if(session)finishRig(session,item)
  }
+ else if(session&&session.reference?.edge<4.2&&session.reference?.contrast<19&&!r.rows.length){
+  signal('ready','Karte einlegen','Automatische Wiederholung aktiv');msg('')
+ }
  else if(session){msg('Unsicher · '+r.note);finishRig(session,null,r.note)}
  else{msg('');await pick(r.sure?'Bitte Karte bestätigen.':'Unsichere Erkennung. '+r.note,r.rows)}
  }catch(e){worker?.then(w=>w.terminate()).catch(()=>{});worker=null;if(session){msg(e.message);finishRig(session,null,e.message||'Texterkennung nicht geladen');return}msg('Scan nicht abgeschlossen.');await pick('Scan fehlgeschlagen. '+e.message+' Bitte manuell suchen.')}
- finally{clearTimeout(timer);lock(false);resume()}
+ finally{if(session)session.due=performance.now()+2000;clearTimeout(timer);lock(false);resume()}
 }
 let rig=null,audioCtx;
 function signal(state,title,hint){
@@ -358,6 +365,14 @@ function changed(a,b){
  }
  return total/a.a.length>16||art/count>19
 }
+function trigger(r,s,t){
+ const event=detect(r,s,t);
+ if(event==='scan'||t>=r.due){
+  r.held=true;r.reference=s;r.pending=null;r.anchor=null;r.emptyAt=null;
+  return 'scan'
+ }
+ return event
+}
 function detect(r,s,t){
  const empty=s.edge<4.2&&s.contrast<19;
  if(!r.started){r.started=true;if(empty)return 'ready'}
@@ -366,7 +381,7 @@ function detect(r,s,t){
   if(empty){
    r.pending=null;r.emptyAt??=t;
    if(t-r.emptyAt<190)return;
-   r.held=false;r.lastId=null;r.reference=null;r.emptyAt=null;r.anchor=null;return 'ready'
+   r.held=false;if(r.wasCard)r.lastId=null;r.wasCard=false;r.reference=null;r.emptyAt=null;r.anchor=null;return 'ready'
   }
   r.emptyAt=null;
   if(!present||!changed(r.reference,s)){r.pending=null;return}
@@ -384,16 +399,19 @@ async function awake(r){
 }
 function beginRig(){
  const c=document.createElement('canvas');c.width=42;c.height=58;
- const ctx=c.getContext('2d',{willReadFrequently:true}),r=rig={saved:0,skipped:0};
- $('force').hidden=false; $('scanner').classList.add('running');$('signal').hidden=false;
+ const ctx=c.getContext('2d',{willReadFrequently:true}),r=rig={saved:0,skipped:0,attempts:0,due:performance.now()+1400};
+ $('attempt').hidden=false;txt('attempt','Dauerscan · Kamera startet …');$('force').hidden=false; $('scanner').classList.add('running');$('signal').hidden=false;
  $('start').hidden=$('photo').hidden=true;
  $('scanner').scrollIntoView({block:'start'});awake(r);
  signal('wait','Kamera aktiv','Karte ruhig im Rahmen halten');
  const v=$('video');r.capture=()=>sample(v,ctx);
  r.loop=setInterval(()=>{
  if(busy||document.hidden||v.readyState<2||!v.videoWidth||document.querySelector('dialog[open]'))return;
- const event=detect(r,sample(v,ctx),performance.now());
- if(event==='ready')r.success=false; if(event==='ready')signal('ready','Bereit · Karte einlegen',r.saved+' gespeichert · '+r.skipped+' zur Seite gelegt');
+ const frame=sample(v,ctx),now=performance.now();
+ if(frame.edge>=4.5&&frame.contrast>=13)r.wasCard=true;
+ const event=trigger(r,frame,now);
+ txt('attempt','Dauerscan · '+r.saved+' gespeichert · Versuch '+(r.attempts+1)+' in '+Math.max(0,Math.ceil((r.due-now)/1000))+' s');
+ if(event==='ready'){r.success=false;r.warned=false;} if(event==='ready')signal('ready','Bereit · Karte einlegen',r.saved+' gespeichert · '+r.skipped+' unsicher');
  if(event==='align')signal('wait','Karte ruhig liegen lassen','Automatische Aufnahme …');
  if(event==='scan'){
  signal('wait','Scanne …','Karte bis zum Signal liegen lassen.');
@@ -403,13 +421,13 @@ function beginRig(){
 }
 function finishRig(r,c,reason){
  if(rig!==r)return;
- r.success=!!c;if(c){r.lastId=c.id;r.saved++;signal('ok','✓ '+c.name+' · '+c.number,'Gespeichert als Neu · Nächste Karte einlegen')}
- else{r.skipped++;signal('skip','Nicht gespeichert',reason+' · Karte separat ablegen')}
+ r.success=!!c;if(c){r.warned=false;r.lastId=c.id;r.saved++;signal('ok','✓ '+c.name+' · '+c.number,'Gespeichert als Neu · Nächste Karte einlegen')}
+ else{if(!r.warned)r.skipped++;signal('skip','Neuer Versuch in 2 s',reason);if(r.warned)return;r.warned=true}
  beep(!!c)
 }
 function endRig(){
  if(!rig)return;
- const r=rig;rig=null;clearInterval(r.loop);r.wake?.release();
+ const r=rig;$('attempt').hidden=true;rig=null;clearInterval(r.loop);r.wake?.release();
  $('scanner').classList.remove('running');$('signal').hidden=true;
  $('start').hidden=$('photo').hidden=false;
  msg(r.saved+' gespeichert · '+r.skipped+' zur Seite gelegt')
@@ -419,7 +437,7 @@ document.onvisibilitychange=()=>{if(rig&&!document.hidden){rig.anchor=null;rig.e
 function mode(){
  if($('hands').checked)$('series').checked=true;
  $('sound').disabled=!$('hands').checked;
- txt('guide',$('hands').checked?'Direktwechsel aktiv. Nach Grün die nächste Karte einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
+ txt('guide',$('hands').checked?'Dauerscan aktiv. Nach Grün die nächste Karte einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
 }
 $('hands').onchange=mode;
 $('series').onchange=()=>{if(!$('series').checked)$('hands').checked=false;mode()};

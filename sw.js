@@ -1,5 +1,5 @@
-const cache='pokescan-v7';
-self.oninstall=e=>e.waitUntil(caches.open(cache).then(c=>c.addAll(['./','index.html','app.js?v=7','style.css','manifest.webmanifest','icon.png'])));
+const cache='pokescan-v8';
+self.oninstall=e=>e.waitUntil(caches.open(cache).then(c=>c.addAll(['./','index.html','app.js?v=8','style.css','manifest.webmanifest','icon.png'])));
 self.onfetch=e=>{
  const u=new URL(e.request.url);
  if(u.origin===location.origin&&u.href.startsWith(self.registration.scope)&&e.request.method==='GET')

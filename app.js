@@ -130,7 +130,7 @@ async function pick(reason='',rows=[]){
 $('manual').onclick=()=>{if(rig)stop();pick()};
 $('force').onclick=()=>{
  if(!rig||busy||!$('video').videoWidth)return;
- if(rig.held&&rig.success){signal('ok','Schon gespeichert','Erst Karte entfernen');return}
+ rig.reference=rig.capture();
  rig.held=true;rig.anchor=null;rig.emptyAt=null;
  signal('wait','Scanne …','Karte ruhig halten');scan($('video'),rig)
 };
@@ -309,6 +309,10 @@ async function scan(img,session=null){
  const [r,h,f]=await Promise.race([task(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Zeitüberschreitung bei der Erkennung.')),75000)})]);
  if(session&&rig!==session)return;
  if(r.sure&&($('series').checked||session)){
+ if(session&&session.lastId===r.rows[0].id){
+  session.success=true;msg('Gleiche Karte bereits gezählt.');
+  signal('ok','Bereits gezählt','Für ein identisches Exemplar kurz den leeren Halter zeigen.');return
+ }
  const item=await getCard(r.rows[0].id);
  if(session&&rig!==session)return;
  await add(item,null);
@@ -343,20 +347,37 @@ function sample(v,ctx){
 function diff(a,b){
  let d=0;for(let i=0;i<a.a.length;i++)d+=Math.abs(a.a[i]-b.a[i]);return d/a.a.length
 }
+function changed(a,b){
+ if(!a)return true;
+ let total=0,art=0,count=0;
+ const delta=a.mean-b.mean;
+ for(let i=0;i<a.a.length;i++){
+ const v=Math.abs(a.a[i]-b.a[i]-delta);
+ total+=v;
+ if(i>=42*5&&i<42*26){art+=v;count++}
+ }
+ return total/a.a.length>16||art/count>19
+}
 function detect(r,s,t){
  const empty=s.edge<4.2&&s.contrast<19;
  if(!r.started){r.started=true;if(empty)return 'ready'}
- if(r.held){
- if(!empty){r.emptyAt=null;return}
- r.emptyAt??=t;
- if(t-r.emptyAt<190)return;
- r.held=false;r.emptyAt=null;r.anchor=null;return 'ready'
- }
  const present=s.edge>=4.5&&s.contrast>=13;
+ if(r.held){
+  if(empty){
+   r.pending=null;r.emptyAt??=t;
+   if(t-r.emptyAt<190)return;
+   r.held=false;r.lastId=null;r.reference=null;r.emptyAt=null;r.anchor=null;return 'ready'
+  }
+  r.emptyAt=null;
+  if(!present||!changed(r.reference,s)){r.pending=null;return}
+  if(!r.pending||diff(s,r.pending)>7){r.pending=s;r.since=t;return}
+  if(t-r.since<480)return;
+  r.reference=s;r.pending=null;return 'scan'
+ }
  if(!present){const was=r.anchor;r.anchor=null;if(was||!r.ready){r.ready=true;return 'ready'}return}
  if(!r.anchor||diff(r.anchor,s)>7){r.anchor=s;r.since=t;return 'align'}
  if(t-r.since<480)return;
- r.held=true;r.anchor=null;return 'scan'
+ r.reference=s;r.held=true;r.anchor=null;return 'scan'
 }
 async function awake(r){
  try{const token=await navigator.wakeLock?.request('screen');if(rig===r)r.wake=token;else token?.release()}catch{}
@@ -368,7 +389,7 @@ function beginRig(){
  $('start').hidden=$('photo').hidden=true;
  $('scanner').scrollIntoView({block:'start'});awake(r);
  signal('wait','Kamera aktiv','Karte ruhig im Rahmen halten');
- const v=$('video');
+ const v=$('video');r.capture=()=>sample(v,ctx);
  r.loop=setInterval(()=>{
  if(busy||document.hidden||v.readyState<2||!v.videoWidth||document.querySelector('dialog[open]'))return;
  const event=detect(r,sample(v,ctx),performance.now());
@@ -382,7 +403,7 @@ function beginRig(){
 }
 function finishRig(r,c,reason){
  if(rig!==r)return;
- r.success=!!c;if(c){r.saved++;signal('ok','✓ '+c.name+' · '+c.number,'Gespeichert als Neu · Karte herausnehmen')}
+ r.success=!!c;if(c){r.lastId=c.id;r.saved++;signal('ok','✓ '+c.name+' · '+c.number,'Gespeichert als Neu · Nächste Karte einlegen')}
  else{r.skipped++;signal('skip','Nicht gespeichert',reason+' · Karte separat ablegen')}
  beep(!!c)
 }
@@ -398,7 +419,7 @@ document.onvisibilitychange=()=>{if(rig&&!document.hidden){rig.anchor=null;rig.e
 function mode(){
  if($('hands').checked)$('series').checked=true;
  $('sound').disabled=!$('hands').checked;
- txt('guide',$('hands').checked?'Karte ganz im Rahmen ausrichten. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
+ txt('guide',$('hands').checked?'Direktwechsel aktiv. Nach Grün die nächste Karte einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
 }
 $('hands').onchange=mode;
 $('series').onchange=()=>{if(!$('series').checked)$('hands').checked=false;mode()};

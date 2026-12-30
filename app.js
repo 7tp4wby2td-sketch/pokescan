@@ -78,7 +78,7 @@ async function getCard(id){
  const d=await api('cards/'+encodeURIComponent(id)),v=d.variants||{};
  let year='';try{year=(await setInfo(d.set.id)).releaseDate?.slice(0,4)||''}catch{}
  const types=[v.normal&&'Normal',v.holo&&'Holo',v.reverse&&'Reverse-Holo'].filter(Boolean);
- const c={id:d.id,name:d.name,set:d.set.name,number:String(d.localId)+(d.set.cardCount?.official?'/'+d.set.cardCount.official:''),year,rarity:d.rarity||'',variant:types.length===1&&!v.firstEdition&&!v.wPromo?types[0]:variants[0],grade:grades[0],qty:1,print:"",...prices(d)};
+ const c={id:d.id,name:d.name,set:d.set.name,number:String(d.localId)+(d.set.cardCount?.official?'/'+d.set.cardCount.official:''),year,rarity:d.rarity||'',variant:types.length===1&&!v.firstEdition&&!v.wPromo?types[0]:variants[0],grade:'Neu',qty:1,print:"",...prices(d)};
  details.set(id,c);return c
 }
 function index(){
@@ -145,9 +145,11 @@ $('edit').onsubmit=async e=>{
 $('remove').onclick=async()=>{if(!busy&&confirm('Diesen Eintrag mit allen '+editing.qty+' Exemplaren löschen?')){try{await save(cards.filter(x=>x!==editing));$('details').close();msg('Eintrag gelöscht.')}catch(e){alert(e.message)}}};
 function lock(value){
  busy=value;for(const id of ['start','manual','photo','data','refresh','restore'])$(id).disabled=value;
- $('list').inert=value
+ $('list').inert=value;
+ if(rig){$('manual').disabled=$('data').disabled=$('photo').disabled=true;$('list').inert=true}
 }
 function stop(){
+ endRig();$('hands').disabled=false;lock(busy);
  stream?.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;
  $('stop').hidden=$('frame').hidden=true;$('intro').hidden=false;txt('start','Kamera öffnen')
 }
@@ -156,8 +158,10 @@ $('start').onclick=async()=>{
  if(stream){if($('video').videoWidth)await scan($('video'));return}
  lock(true);
  try{
+ $('hands').disabled=true;
+ if($('hands').checked&&$('sound').checked){try{audioCtx??=new AudioContext();audioCtx.resume().catch(()=>{})}catch{}}
  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1920}},audio:false});
- $('video').srcObject=stream;$('stop').hidden=$('frame').hidden=false;$('intro').hidden=true;await $('video').play();txt('start','Auslösen');msg('Karte in den Rahmen legen.');index().catch(()=>{});ocr().catch(()=>{})
+ $('video').srcObject=stream;$('stop').hidden=$('frame').hidden=false;$('intro').hidden=true;await $('video').play();txt('start','Auslösen');msg('Karte in den Rahmen legen.');index().catch(()=>{});ocr().catch(()=>{});if($('hands').checked){msg('');beginRig()}
  }catch{stop();msg('Kamera nicht verfügbar. Safari-Kamerazugriff erlauben oder Foto wählen.')}finally{lock(false)}
 };
 $('photo').onclick=()=>$('file').click();
@@ -183,7 +187,7 @@ function crop(img){
  const canvas=document.createElement('canvas');canvas.width=1300;canvas.height=Math.min(2400,Math.round(1300*ch/cw));
  const ctx=canvas.getContext('2d');ctx.filter='grayscale(1) contrast(155%)';ctx.drawImage(img,(w-cw)/2,(h-ch)/2,cw,ch,0,0,canvas.width,canvas.height);return canvas
 }
-async function scan(img){
+async function scan(img,session=null){
  lock(true);msg('Lade Texterkennung und Katalog …');let timer;
  try{
  const canvas=crop(img);
@@ -216,12 +220,108 @@ async function scan(img){
  return [r,head.confidence,foot.confidence]
  };
  const [r,h,f]=await Promise.race([task(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Zeitüberschreitung bei der Erkennung.')),75000)})]);
- if(r.sure&&h>=65&&f>=55&&$('series').checked){await add(await getCard(r.rows[0].id),null)}
+ if(session&&rig!==session)return;
+ if(r.sure&&h>=65&&f>=55&&($('series').checked||session)){
+ const item=await getCard(r.rows[0].id);
+ if(session&&rig!==session)return;
+ await add(item,null);
+ if(session)finishRig(session,item)
+ }
+ else if(session){msg('Unsicher · '+r.note);finishRig(session,null,'Erkennung unsicher')}
  else{msg('');await pick(r.sure&&h>=65&&f>=55?'Bitte Karte bestätigen.':'Unsichere Erkennung. '+r.note,r.rows)}
- }catch(e){worker?.then(w=>w.terminate()).catch(()=>{});worker=null;msg('Scan nicht abgeschlossen.');await pick('Scan fehlgeschlagen. '+e.message+' Bitte manuell suchen.')}
+ }catch(e){worker?.then(w=>w.terminate()).catch(()=>{});worker=null;if(session){msg(e.message);finishRig(session,null,'Scan fehlgeschlagen');return}msg('Scan nicht abgeschlossen.');await pick('Scan fehlgeschlagen. '+e.message+' Bitte manuell suchen.')}
  finally{clearTimeout(timer);lock(false);resume()}
 }
-$('series').onchange=()=>txt('guide',$('series').checked?'Eindeutige Treffer direkt speichern. Variante bei Bedarf später ergänzen.':'Jede Karte vor dem Speichern prüfen.');
+let rig=null,audioCtx;
+function signal(state,title,hint){
+ const box=$('signal');box.dataset.state=state;box.textContent=title;
+ const desc=document.createElement('small');desc.textContent=hint;box.append(desc)
+}
+function beep(ok){
+ if(!audioCtx||!$('sound').checked)return;
+ try{const o=audioCtx.createOscillator(),g=audioCtx.createGain(),t=audioCtx.currentTime;
+ o.frequency.value=ok?980:310;g.gain.setValueAtTime(.09,t);g.gain.exponentialRampToValueAtTime(.0001,t+(ok?.18:.45));o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(t+.5)}catch{}
+}
+function sample(v,ctx){
+ const w=v.videoWidth,h=v.videoHeight,cw=Math.min(w,h*63/88),ch=cw*88/63;
+ ctx.drawImage(v,(w-cw*.87)/2,(h-ch*.88)/2,cw*.87,ch*.88,0,0,42,58);
+ const p=ctx.getImageData(0,0,42,58).data,a=new Float32Array(42*58);
+ let sum=0,sq=0,edge=0;
+ for(let i=0;i<a.length;i++){
+ const j=i*4,y=a[i]=.299*p[j]+.587*p[j+1]+.114*p[j+2];
+ sum+=y;sq+=y*y;if(i%42)edge+=Math.abs(y-a[i-1]);if(i>=42)edge+=Math.abs(y-a[i-42])
+ }
+ return {a,mean:sum/a.length,contrast:Math.sqrt(Math.max(0,sq/a.length-(sum/a.length)**2)),edge:edge/(2*a.length)}
+}
+function diff(a,b){
+ let d=0;for(let i=0;i<a.a.length;i++)d+=Math.abs(a.a[i]-b.a[i]);return d/a.a.length
+}
+function detect(r,s,t){
+ if(!r.base){
+ if(s.edge>5||s.contrast>22){r.anchor=null;return 'clear'}
+ if(!r.anchor||diff(s,r.anchor)>5){r.anchor=s;r.since=t;return}
+ if(t-r.since<650)return;
+ r.base=s;r.anchor=null;r.held=false;return 'ready'
+ }
+ const empty=s.edge<=Math.max(4,r.base.edge+2)&&s.contrast<=Math.max(15,r.base.contrast+6)&&diff(s,r.base)<30;
+ if(r.held){
+ if(!empty){r.emptyAt=null;return}
+ r.emptyAt??=t;
+ if(t-r.emptyAt<190)return;
+ r.held=false;r.emptyAt=null;r.anchor=null;return 'ready'
+ }
+ const present=!empty&&s.edge>Math.max(4.5,r.base.edge+2)&&s.contrast>13&&diff(s,r.base)>15;
+ if(!present){const was=r.anchor;r.anchor=null;if(was)return 'ready';return}
+ if(!r.anchor||diff(r.anchor,s)>7){r.anchor=s;r.since=t;return 'align'}
+ if(t-r.since<480)return;
+ r.held=true;r.anchor=null;return 'scan'
+}
+async function awake(r){
+ try{const token=await navigator.wakeLock?.request('screen');if(rig===r)r.wake=token;else token?.release()}catch{}
+}
+function beginRig(){
+ const c=document.createElement('canvas');c.width=42;c.height=58;
+ const ctx=c.getContext('2d',{willReadFrequently:true}),r=rig={saved:0,skipped:0};
+ $('scanner').classList.add('running');$('signal').hidden=false;
+ $('start').hidden=$('photo').hidden=true;
+ $('scanner').scrollIntoView({block:'start'});awake(r);
+ signal('wait','Halter leer lassen','Hintergrund wird eingemessen …');
+ const v=$('video');
+ r.loop=setInterval(()=>{
+ if(busy||document.hidden||v.readyState<2||!v.videoWidth||document.querySelector('dialog[open]'))return;
+ const event=detect(r,sample(v,ctx),performance.now());
+ if(event==='clear')signal('skip','Halter leeren','Matten, einfarbigen Hintergrund verwenden.');
+ if(event==='ready')signal('ready','Bereit · Karte einlegen',r.saved+' gespeichert · '+r.skipped+' zur Seite gelegt');
+ if(event==='align')signal('wait','Karte ruhig liegen lassen','Automatische Aufnahme …');
+ if(event==='scan'){
+ signal('wait','Scanne …','Karte bis zum Signal liegen lassen.');
+ scan(v,r)
+ }
+ },100)
+}
+function finishRig(r,c,reason){
+ if(rig!==r)return;
+ if(c){r.saved++;signal('ok','✓ '+c.name+' · '+c.number,'Gespeichert als Neu · Karte herausnehmen')}
+ else{r.skipped++;signal('skip','Nicht gespeichert',reason+' · Karte separat ablegen')}
+ beep(!!c)
+}
+function endRig(){
+ if(!rig)return;
+ const r=rig;rig=null;clearInterval(r.loop);r.wake?.release();
+ $('scanner').classList.remove('running');$('signal').hidden=true;
+ $('start').hidden=$('photo').hidden=false;
+ msg(r.saved+' gespeichert · '+r.skipped+' zur Seite gelegt')
+}
+window.addEventListener('pageshow',()=>{if(rig)awake(rig)});
+document.onvisibilitychange=()=>{if(rig&&!document.hidden){rig.anchor=null;rig.emptyAt=null;awake(rig)}};
+function mode(){
+ if($('hands').checked)$('series').checked=true;
+ $('sound').disabled=!$('hands').checked;
+ txt('guide',$('hands').checked?'Mit leerem Halter starten. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
+}
+$('hands').onchange=mode;
+$('series').onchange=()=>{if(!$('series').checked)$('hands').checked=false;mode()};
+
 $('data').onclick=()=>$('help').showModal();
 function download(blob,ext){
  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='PokeScan-'+new Date().toISOString().slice(0,10)+ext;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)

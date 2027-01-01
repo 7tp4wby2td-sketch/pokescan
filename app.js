@@ -3,24 +3,36 @@ const $=id=>document.getElementById(id), txt=(id,s)=>$(id).textContent=s, msg=s=
 const norm=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,''), num=s=>norm(s).replace(/^([a-z]*)0+(?=\d)/,'$1');
 const euro=v=>v==null?'Preis fehlt':v.toLocaleString('de-DE',{style:'currency',currency:'EUR'});
 const variants=['Unbestimmt','Normal','Holo','Reverse-Holo','Andere'], grades=Array.from($('grade').options,o=>o.value);
-function price(c){
- if(c.print)return c.prints.find(x=>x.id===c.print&&x.type===c.variant)?.value??null;
- if(c.variant==='Unbestimmt'||c.variant==='Andere')return null;
- if(c.prints.filter(x=>x.type===c.variant).length>1)return null;
- const single=c.prints.find(x=>x.type===c.variant);
- if(single)return single.value;
- if(c.variant==='Normal')return c.normal;
- if(c.variant==='Holo')return c.holo;
- return null;
+const positive=x=>Number.isFinite(x)&&x>0?Math.round(x*100)/100||null:null;
+function market(p,s=''){
+ const val=k=>p?.unit==='EUR'?positive(p[k+s]):null;
+ const trend=val('trend'),avg=val('avg30');
+ return {value:trend??avg,trend,avg,date:String(p?.updated||'').slice(0,10)}
 }
+function amount(c){
+ const rows=(c.prints||[]).filter(x=>x.type===c.variant);
+ if(c.print)return rows.find(x=>x.id===c.print)||{};
+ if(rows.length===1&&positive(rows[0].value))return rows[0];
+ if(c.variant==='Andere')return {};
+ if(c.variant==='Unbestimmt'){
+  const base=c.base?.value?c.base:positive(c.normal)||positive(c.holo)?{value:c.normal||c.holo,date:c.date}:c.prints.find(x=>x.type==='Normal'&&positive(x.value));
+  return {...base,estimate:true}
+ }
+ const q=c.quotes?.[c.variant]||{value:c.variant==='Normal'?c.normal:c.variant==='Holo'?c.holo:null,date:c.date};
+ return {...q,estimate:rows.length>1}
+}
+const price=c=>positive(amount(c).value);
+const tier=p=>p>=50?3:p>=20?2:p>=5?1:0;
+const display=c=>(price(c)&&amount(c).estimate?'≈ ':'')+euro(price(c));
 function prices(d){
- const p=d.pricing?.cardmarket,v=d.variants||{},ok=x=>p?.unit==='EUR'&&Number.isFinite(x)&&x>0?x:null;
+ const p=d.pricing?.cardmarket,v=d.variants||{},base=market(p),foil=market(p,'-holo');
  const prints=(d.variants_detailed||[]).filter(x=>x.variantId&&(!x.size||x.size==='Standard')).map((x,i)=>{
- const quote=x.pricing?.cardmarket,t=norm(x.type),type=t.includes('reverse')?'Reverse-Holo':t==='holo'?'Holo':t==='normal'?'Normal':'Andere';
+ const t=norm(x.type),type=t.includes('reverse')?'Reverse-Holo':t==='holo'?'Holo':t==='normal'?'Normal':'Andere';
  const label=[x.type,x.subtype,...(Array.isArray(x.stamp)?x.stamp:[])].filter(Boolean).join(' · ');
- return {type,id:x.variantId,label:label||'Druck '+(i+1),value:quote?.unit==='EUR'&&Number.isFinite(quote.trend)&&quote.trend>0?quote.trend:null,date:String(quote?.updated||'').slice(0,10)}
+ return {type,id:x.variantId,label:label||'Druck '+(i+1),...market(x.pricing?.cardmarket)}
  });
- return {prints,normal:v.normal?ok(p?.trend):null,holo:v.holo?(v.normal?(v.reverse?null:ok(p?.['trend-holo'])):ok(p?.trend)):null,date:String(p?.updated||'').slice(0,10)}
+ const quotes={Normal:v.normal?base:{},Holo:v.holo?(!v.normal?base:v.reverse?{}:foil):{},'Reverse-Holo':v.reverse&&!v.holo?foil:{}};
+ return {prints,base,quotes,normal:quotes.Normal.value??null,holo:quotes.Holo.value??null,date:base.date}
 }
 const key=c=>JSON.stringify([c.id,c.variant,c.grade,c.print]);
 let cards=[],db,limit=60,busy=false,editing=null,current,stream,worker,catalog,loading,queue=[];
@@ -44,7 +56,7 @@ async function save(rows){
 function merge(rows,c){
  const same=rows.find(x=>key(x)===key(c)),qty=c.qty+(same?.qty||0);
  if(qty>999999)throw Error('Anzahl zu groß.');
- return [{...c,qty},...rows.filter(x=>key(x)!==key(c))];
+ return [{...c,psa:c.psa===undefined?same?.psa:c.psa,qty},...rows.filter(x=>key(x)!==key(c))];
 }
 function row(parent,a,b,c,d,fn){
  const button=document.createElement('button');button.className='row';
@@ -61,7 +73,7 @@ function render(){
  const sorter=[null,(a,b)=>a.name.localeCompare(b.name,'de'),(a,b)=>price(b)*b.qty-price(a)*a.qty,(a,b)=>b.qty-a.qty][$('sort').selectedIndex];
  if(sorter)rows.sort(sorter);
  txt('list',cards.length&&!rows.length?'Keine passenden Karten.':'');
- for(const c of rows.slice(0,limit))row('list',c.name,c.set+' · '+c.number+' · '+(c.prints.find(x=>x.id===c.print)?.label||c.variant),c.qty+' ×',price(c)==null?'Preis fehlt':euro(price(c)*c.qty),()=>show(c,true));
+ for(const c of rows.slice(0,limit))row('list',c.name,c.set+' · '+c.number+' · '+(c.prints.find(x=>x.id===c.print)?.label||c.variant),c.qty+' ×',display(c)+(c.qty>1?' / Stk.':'')+' · PSA 10 '+(positive(c.psa)?euro(c.psa):'–'),()=>show(c,true));
  $('more').hidden=rows.length<=limit
 }
 for(const id of ['query','filter','sort'])$(id).oninput=()=>{limit=60;render()};
@@ -137,6 +149,8 @@ $('force').onclick=()=>{
 function show(c,existing){
  current=c;editing=existing?c:null;txt('name',c.name);txt('subtitle',c.set+' · '+c.number);txt('meta','Deutsch · '+(c.year||'Jahr unbekannt')+' · '+(c.rarity||'Seltenheit unbekannt'));
  for(const k of ['variant','grade','qty'])$(k).value=c[k];
+ $('psa').value=positive(c.psa)??'';
+ $('cm').href='https://www.cardmarket.com/de/Pokemon/Products/Search?searchString='+encodeURIComponent(c.name+' '+c.number.split('/')[0]);
  $('remove').hidden=!editing;printOptions(c.print);quote();$('details').showModal()
 }
 function printOptions(id){
@@ -145,16 +159,18 @@ function printOptions(id){
  sel.value=id;sel.parentElement.hidden=sel.options.length<=1
 }
 function quote(){
- const date=current.prints.find(x=>x.id===$('print').value)?.date||current.date;
- const p=price({...current,print:$('print').value,variant:$('variant').value});txt('pricing',p==null?'Kein eindeutiger Preis verfügbar.':'Cardmarket-Trend · '+euro(p)+' pro Karte · '+euro(p*Number($('qty').value))+' gesamt'+(date?' · '+date:''))
+ const c={...current,print:$('print').value,variant:$('variant').value},q=amount(c);
+ txt('pricing','Ungegradet · '+display(c)+(price(c)?' pro Karte · '+euro(price(c)*Number($('qty').value))+' gesamt':'')+
+ (q.estimate?' · Variante offen, Basiswert geschätzt':'')+'\nCardmarket · Trend '+euro(q.trend??(q.avg?null:price(c)))+' · Ø 30 Tage '+euro(positive(q.avg))+(q.date?' · '+q.date:''));
+ $('sold').href='https://www.ebay.de/sch/i.html?LH_Sold=1&LH_Complete=1&_nkw='+encodeURIComponent([c.name,c.number,'Deutsch PSA 10',c.variant==='Unbestimmt'?'':c.variant].join(' '))
 }
-$('variant').onchange=()=>{printOptions('');quote()};$('print').onchange=$('qty').oninput=quote;
+$('variant').onchange=()=>{printOptions('');$('psa').value='';quote()};$('print').onchange=()=>{$('psa').value='';quote()};$('qty').oninput=quote;
 async function add(c,old){
- await save(merge(cards.filter(x=>x!==old),c));msg(c.name+' · '+c.number+' gespeichert · '+(c.variant==='Unbestimmt'?'Variante prüfen':c.variant)+' · '+euro(price(c)))
+ await save(merge(cards.filter(x=>x!==old),c));if(!old&&price(c)>5)valuable();msg(c.name+' · '+c.number+' gespeichert · '+(c.variant==='Unbestimmt'?'Variante prüfen':c.variant)+' · '+display(c))
 }
 $('edit').onsubmit=async e=>{
  e.preventDefault();if(busy)return;lock(true);
- try{await add({...current,print:$('print').value,variant:$('variant').value,grade:$('grade').value,qty:Number($('qty').value)},editing);$('details').close()}catch(e){alert(e.message)}finally{lock(false);resume()}
+ try{await add({...current,psa:positive(Number($('psa').value.replace(',','.'))),print:$('print').value,variant:$('variant').value,grade:$('grade').value,qty:Number($('qty').value)},editing);$('details').close()}catch(e){alert(e.message)}finally{lock(false);resume()}
 };
 $('remove').onclick=async()=>{if(!busy&&confirm('Diesen Eintrag mit allen '+editing.qty+' Exemplaren löschen?')){try{await save(cards.filter(x=>x!==editing));$('details').close();msg('Eintrag gelöscht.')}catch(e){alert(e.message)}}};
 function lock(value){
@@ -173,7 +189,7 @@ $('start').onclick=async()=>{
  lock(true);
  try{
  $('hands').disabled=true;
- if($('hands').checked&&$('sound').checked){try{audioCtx??=new AudioContext();audioCtx.resume().catch(()=>{})}catch{}}
+ if($('sound').checked){try{audioCtx??=new AudioContext();audioCtx.resume().catch(()=>{})}catch{}}
  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1920}},audio:false});
  $('video').srcObject=stream;$('stop').hidden=$('frame').hidden=false;$('intro').hidden=true;await $('video').play();txt('start','Auslösen');msg('Karte in den Rahmen legen.');index().catch(()=>{});ocr().catch(()=>{});if($('hands').checked){msg('');beginRig()}
  }catch{stop();msg('Kamera nicht verfügbar. Safari-Kamerazugriff erlauben oder Foto wählen.')}finally{lock(false)}
@@ -237,6 +253,57 @@ function textLine(src,digits){
  const g=out.getContext('2d');g.fillStyle='white';g.fillRect(0,0,out.width,out.height);g.drawImage(band,20,20,w*scale,band.height*scale);
  return out
 }
+function outlineBand(gray,W,H,threshold){
+ const seen=new Uint8Array(gray.length),queue=new Int32Array(gray.length);
+ let best;
+ for(let i=0;i<gray.length;i++){
+  if(seen[i]||gray[i]<threshold)continue;
+  let left=W,right=0,top=H,bottom=0,n=1;
+  queue[0]=i;seen[i]=1;
+  for(let j=0;j<n;j++){
+   const k=queue[j],x=k%W,y=Math.floor(k/W);
+   left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+   for(const z of [k-1,k+1,k-W,k+W]){
+    if(!seen[z]&&gray[z]>=threshold){seen[z]=1;queue[n++]=z}
+   }
+  }
+  const w=right-left+1,h=bottom-top+1;
+  if(left===0||right===W-1||w<76||w>205||h<19||h>56||w/h<2.8||w/h>5.7||n<w*h*.19||best&&best.w>=w)continue;
+  const lo=new Int32Array(w).fill(H),hi=new Int32Array(w);
+  for(let j=0;j<n;j++){
+   const x=queue[j]%W-left,y=Math.floor(queue[j]/W);
+   lo[x]=Math.min(lo[x],y);hi[x]=Math.max(hi[x],y)
+  }
+  const pixels=new Uint8Array(w*h).fill(255);
+  for(let x=0;x<w;x++)for(let y=lo[x];y<=hi[x];y++)
+   pixels[(y-top)*w+x]=Math.max(0,Math.min(255,128+3*(gray[y*W+x+left]-threshold+14)));
+  best={w,h,pixels}
+ }
+ return best
+}
+async function readOutline(worker,canvas,all,name){
+ const rgba=canvas.getContext('2d').getImageData(104,Math.round(canvas.height*.85),390,Math.floor(canvas.height*.14)).data;
+ const gray=new Uint8Array(rgba.length/4);
+ for(let i=0;i<gray.length;i++)gray[i]=.21*rgba[i*4]+.72*rgba[i*4+1]+.07*rgba[i*4+2];
+ for(const t of [115,135]){
+  const band=outlineBand(gray,390,gray.length/390,t);
+  if(!band)continue;
+  const {w,h,pixels}=band,part=document.createElement('canvas');
+  part.width=w+24;part.height=h+24;
+  const ctx=part.getContext('2d'),im=ctx.createImageData(w,h);
+  ctx.fillStyle='white';ctx.fillRect(0,0,w+24,h+24);
+  for(let i=0;i<pixels.length;i++){
+   im.data.fill(pixels[i],4*i,4*i+3);im.data[4*i+3]=255
+  }
+  ctx.putImageData(im,12,12);
+  const out=document.createElement('canvas');out.width=part.width*2;out.height=part.height*2;
+  out.getContext('2d').drawImage(part,0,0,out.width,out.height);
+  const no=(await worker.recognize(out)).data.text.replace(/\s/g,'');
+  if(!/^\d{2,4}\/\d{2,4}$/.test(no))continue;
+  const result=rank(all,name,no);
+  if(result.sure)return {name,no,result}
+ }
+}
 async function focusRead(w,canvas,all){
  await w.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:''});
  const name=(await w.recognize(textLine(canvas,false))).data.text.trim();
@@ -244,6 +311,10 @@ async function focusRead(w,canvas,all){
  try{
   await w.setParameters({tessedit_char_whitelist:'0123456789/'});
   no=(await w.recognize(textLine(canvas,true))).data.text.replace(/\s/g,'')
+  if(canvas.height>=900&&norm(name).length>=3&&!rank(all,name,no).sure){
+   const outlined=await readOutline(w,canvas,all,name);
+   if(outlined)return outlined
+  }
  }finally{await w.setParameters({tessedit_char_whitelist:''})}
  const result=rank(all,name,no);
  return {name,no,result}
@@ -403,6 +474,17 @@ function signal(state,title,hint){
  const box=$('signal');box.dataset.state=state;box.textContent=title;
  const desc=document.createElement('small');desc.textContent=hint;box.append(desc)
 }
+window.addEventListener('click',()=>{
+ if($('sound').checked)try{audioCtx??=new AudioContext();if(audioCtx.state==='suspended')audioCtx.resume().catch(()=>{})}catch{}
+},true);
+function valuable(){
+ if(!audioCtx||!$('sound').checked)return;
+ try{for(const delay of [0,.16,.32]){
+ const o=audioCtx.createOscillator(),g=audioCtx.createGain(),t=audioCtx.currentTime+delay;
+ o.frequency.value=1350;g.gain.setValueAtTime(.14,t);g.gain.exponentialRampToValueAtTime(.0001,t+.14);
+ o.connect(g);g.connect(audioCtx.destination);o.start(t);o.stop(t+.15)
+ }}catch{}
+}
 function beep(ok){
  if(!audioCtx||!$('sound').checked)return;
  try{const o=audioCtx.createOscillator(),g=audioCtx.createGain(),t=audioCtx.currentTime;
@@ -489,9 +571,9 @@ function beginRig(){
 }
 function finishRig(r,c,reason){
  if(rig!==r)return;
- r.success=!!c;if(c){r.warned=false;r.lastId=c.id;r.saved++;signal('ok','✓ '+c.name+' · '+c.number,'Gespeichert als Neu · Nächste Karte einlegen')}
+ r.success=!!c;if(c){r.warned=false;r.lastId=c.id;r.saved++;signal('ok','✓ '+c.name+' · '+c.number,(price(c)>5?'★ ':'')+display(c)+' · Neu · Nächste Karte')}
  else{if(!r.warned)r.skipped++;signal('skip','Neuer Versuch in 2 s',reason);if(r.warned)return;r.warned=true}
- beep(!!c)
+ if(!c||!(price(c)>5))beep(!!c)
 }
 function endRig(){
  if(!rig)return;
@@ -504,7 +586,7 @@ window.addEventListener('pageshow',()=>{if(rig)awake(rig)});
 document.onvisibilitychange=()=>{if(rig&&!document.hidden){rig.anchor=null;rig.emptyAt=null;awake(rig)}};
 function mode(){
  if($('hands').checked)$('series').checked=true;
- $('sound').disabled=!$('hands').checked;
+ $('sound').disabled=false;
  txt('guide',$('hands').checked?'Dauerscan aktiv. Nach Grün die nächste Karte einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.':$('series').checked?'Eindeutige Treffer direkt als „Neu“ speichern.':'Jede Karte vor dem Speichern prüfen.')
 }
 $('hands').onchange=mode;
@@ -516,7 +598,7 @@ function download(blob,ext){
 }
 $('backup').onclick=()=>download(new Blob([JSON.stringify({pokescan:1,cards})],{type:'application/json'}),'.json');
 function valid(c){
- return c&&typeof c.print==='string'&&Array.isArray(c.prints)&&c.prints.every(x=>x&&typeof x.id==='string'&&typeof x.label==='string'&&typeof x.date==='string'&&variants.includes(x.type)&&(x.value===null||Number.isFinite(x.value)&&x.value>0))&&['id','name','number','set','year','rarity','date'].every(k=>typeof c[k]==='string'&&c[k].length<300)&&/^[\w.-]+$/.test(c.id)&&c.name&&variants.includes(c.variant)&&grades.includes(c.grade)&&Number.isInteger(c.qty)&&c.qty>0&&c.qty<=999999&&[c.normal,c.holo].every(x=>x===null||Number.isFinite(x)&&x>0)
+ return c&&(c.psa==null||positive(c.psa))&&typeof c.print==='string'&&Array.isArray(c.prints)&&c.prints.every(x=>x&&typeof x.id==='string'&&typeof x.label==='string'&&typeof x.date==='string'&&variants.includes(x.type)&&(x.value===null||Number.isFinite(x.value)&&x.value>0))&&['id','name','number','set','year','rarity','date'].every(k=>typeof c[k]==='string'&&c[k].length<300)&&/^[\w.-]+$/.test(c.id)&&c.name&&variants.includes(c.variant)&&grades.includes(c.grade)&&Number.isInteger(c.qty)&&c.qty>0&&c.qty<=999999&&[c.normal,c.holo].every(x=>x===null||Number.isFinite(x)&&x>0)
 }
 $('restore').onclick=()=>$('import').click();
 $('import').onchange=async e=>{
@@ -538,11 +620,21 @@ $('refresh').onclick=async()=>{
  catch(e){alert(e.message)}finally{lock(false)}
 };
 $('excel').onclick=async()=>{
- try{if(!window.XLSX)await script('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
- const rows=[['Name','Edition','Jahr','Nummer','Sprache','Seltenheit','Variante','Druck','Zustand','Anzahl','Trend EUR','Wert EUR','Preisstand','TCGdex-ID'],...cards.map(c=>[c.name,c.set,c.year,c.number,'Deutsch',c.rarity,c.variant,c.prints.find(x=>x.id===c.print)?.label||"",c.grade,c.qty,price(c)??'Nicht verfügbar',price(c)==null?null:Math.round(price(c)*100)*c.qty/100,c.prints.find(x=>x.id===c.print)?.date||c.date,c.id])];
- const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet(rows);ws['!cols']=[28,32,9,16,12,24,18,32,18,10,19,15,16,20].map(wch=>({wch}));ws['!autofilter']={ref:ws['!ref']};
+ try{if(!window.XLSX)await script('https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js');
+ const rows=[['Name','Edition','Jahr','Nummer','Sprache','Seltenheit','Variante','Druck','Zustand','Anzahl','Ungegradet EUR/Stk.','Wert EUR','PSA 10 EUR (manuell)','Cardmarket Trend','CM Ø 30 Tage','Preisstand','Bewertung','TCGdex-ID'],...cards.map(c=>{
+ const q=amount(c),p=price(c);
+ return [c.name,c.set,c.year,c.number,'Deutsch',c.rarity,c.variant,c.prints.find(x=>x.id===c.print)?.label||'',c.grade,c.qty,p??'Fehlt',p==null?'':Math.round(p*100)*c.qty/100,positive(c.psa)??'Fehlt',positive(q.trend)??(q.avg?null:p)??'Fehlt',positive(q.avg)??'Fehlt',q.date||'',!p?'Preis fehlt':q.estimate?'Basiswert geschätzt':'Cardmarket',c.id]
+ })];
+ const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet(rows);ws['!cols']=[28,32,9,16,12,24,18,32,18,10,23,15,25,22,18,16,24,20].map(wch=>({wch}));ws['!autofilter']={ref:ws['!ref']};
+ rows.forEach((row,r)=>row.forEach((v,col)=>{
+ const cell=ws[XLSX.utils.encode_cell({r,c:col})];if(!cell)return;
+ const rgb=r?['FFFFFF','C9F5DD','CFE4FF','FFDB82'][tier(row[10])]:'192E4C';
+ cell.s={fill:{patternType:'solid',fgColor:{rgb}},font:{bold:!r||col===10,color:{rgb:r?'192E4C':'FFFFFF'}}};
+ if(col>=10&&col<=14&&typeof v==='number')cell.z='0.00 "€"'
+ }));
  XLSX.utils.book_append_sheet(wb,ws,'Sammlung');download(new Blob([XLSX.write(wb,{bookType:'xlsx',type:'array'})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),'.xlsx')
  }catch(e){txt('progress','Excel-Export fehlgeschlagen. '+e.message)}
 };
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+
 

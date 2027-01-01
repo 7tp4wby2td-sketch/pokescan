@@ -16,7 +16,7 @@
 #scanner.running .pair{margin:5px 0}
 </style></head>
 <body><header><img src="icon.png" width="38" alt="">PokéScan <button id="data">Daten & Hilfe</button></header>
-<main><div class="stats"><div>Karten<strong id="count">0</strong></div><div>Verschiedene<strong id="unique">0</strong></div><div>Sammlungswert<strong id="total">–</strong></div></div><small id="missing"></small>
+<main><div class="stats"><div>Karten<strong id="count">0</strong></div><div>Verschiedene<strong id="unique">0</strong></div><div>Sammlungswert ≈<strong id="total">–</strong></div></div><small id="missing"></small>
 <section id="scanner">
 <div id="intro"><div><h1>Karte scannen</h1><p>Vorderseite gerade halten.<br>Spiegelungen vermeiden.</p></div>
 <svg viewBox="0 0 170 150" width="145" aria-hidden="true">
@@ -28,7 +28,7 @@
 <div class="pair"><button class="mint" id="start">Kamera öffnen</button><button id="force" hidden>Jetzt scannen</button><button id="stop" hidden>Beenden</button><button id="photo">Foto wählen</button></div>
 <input type="file" id="file" accept="image/*" hidden multiple>
 <div class="pair"><label><input id="series" type="checkbox" checked> Serien-Scan</label><button id="manual">Katalog durchsuchen</button></div>
-<div id="guide">Dauerscan aktiv · EX- und Folienerkennung. Nach Grün die nächste Karte einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.</div></section>
+<div id="guide">Dauerscan aktiv · Wertalarm über 5 € · v11. Nach Grün die nächste Karte einlegen. Eindeutige Treffer werden als „Neu“ gespeichert.</div></section>
 <p role="status" id="msg"></p>
 <h2>Meine Sammlung</h2><input id="query" type="search" placeholder="Nur eigene Sammlung filtern" aria-label="Sammlung durchsuchen">
 <div class="pair"><select id="filter" aria-label="Filtern"><option>Alle Karten</option><option>Duplikate</option><option>Ohne Preis</option><option>Unbestimmt</option><option>Normal</option><option>Holo</option><option>Reverse-Holo</option></select><select id="sort" aria-label="Sortieren"><option>Zuletzt erfasst</option><option>Name A–Z</option><option>Wert absteigend</option><option>Anzahl absteigend</option></select></div>
@@ -40,13 +40,17 @@
 <form id="edit"><label>Variante<select id="variant"><option>Unbestimmt</option><option>Normal</option><option>Holo</option><option>Reverse-Holo</option><option>Andere</option></select></label>
 <label>Druck<select id="print"></select></label><label>Zustand<select id="grade"><option>Ungeprüft</option><option>Neu</option><option>Mint</option><option>Near Mint</option><option>Excellent</option><option>Good</option><option>Light Played</option><option>Played</option><option>Poor</option></select></label>
 <label>Anzahl<input type="number" inputmode="numeric" id="qty" min="1" max="999999" required></label>
-<p id="pricing"></p><button class="primary">Speichern</button></form>
+<p id="pricing" style="white-space:pre-line;background:#eaf4f8;padding:12px;border-radius:12px"></p>
+<p><a id="cm" target="_blank" rel="noopener noreferrer">Cardmarket vergleichen</a> · <a id="sold" target="_blank" rel="noopener noreferrer">PSA 10 · eBay-Verkäufe</a></p>
+<label>PSA 10 · Vergleichspreis in € (manuell)<input id="psa" type="text" inputmode="decimal" pattern="[0-9]{1,7}([.,][0-9]{1,2})?" placeholder="Nicht verfügbar"></label>
+<small>Nur passende deutsche Verkäufe eintragen. Separater Vergleich, zählt nicht zum Gesamtwert.</small><button class="primary">Speichern</button></form>
 <button id="remove">Eintrag löschen</button></dialog>
 <dialog id="help"><button class="close">×</button><h2>Daten & Hilfe</h2>
 <button class="primary" id="backup">Sicherung speichern (.json)</button><button id="restore">Sicherung wiederherstellen</button><input id="import" type="file" accept=".json,application/json" hidden><button id="excel">Excel exportieren (.xlsx)</button><button id="refresh">Preise aktualisieren</button><p id="progress"></p>
 <h3>Auf dem iPhone</h3><p>In Safari über „Teilen“ → „Zum Home-Bildschirm“ installieren. Am besten vor dem ersten Scan. App und Safari können getrennte Speicher verwenden. Vor einem Wechsel sichern und danach importieren.</p>
 <h3>Scannen</h3><p>Die erste Karte darf beim Start schon im Halter liegen. Grün bedeutet gespeichert, Bei Orange wird nach zwei Sekunden automatisch erneut gescannt. Nach dem Signal kannst du direkt eine andere Karte einlegen. Nur bei zwei identischen Karten den Halter kurz leer lassen, bis „Bereit“ erscheint. Neu ist deine Vorgabe zum Zustand. Für Einzelaufnahmen Freihand ausschalten.</p><p>Deutsche Karten formatfüllend im Rahmen ausrichten und pro Karte einmal auslösen. Bei Fotos möglichst eng zuschneiden. Serien-Scan speichert eindeutige Treffer automatisch, auch bei unbekannter Folie. Tippe auf einen Eintrag, um Variante und Zustand zu prüfen. Ein einzelnes Foto zeigt Glanz und Schäden oft unzuverlässig.</p>
 <h3>Speicher & Datenschutz</h3><p>Nur auf diesem Gerät im aktuellen Browser gespeichert. Regelmäßig sichern, besonders vor dem Löschen von Websitedaten. Fotos werden lokal verarbeitet und nicht hochgeladen. Die App lädt OCR über jsDelivr und fragt Kartendaten per ID bei TCGdex ab. Internet erforderlich.</p>
-<h3>Werte</h3><p>Cardmarket-Trend über <a href="https://tcgdex.dev/markets-prices">TCGdex</a> in Euro, ohne Anpassung an Sprache und Zustand. Nur eindeutig zuordenbare Preise fließen ein. Bei mehreren Drucken bitte den passenden auswählen. Jahr laut Edition. Unabhängiges Fanprojekt.</p></dialog>
-<script src="app.js?v=10"></script></body></html>
+<h3>Werte</h3><p>Ungegradeter Einzelwert nach Cardmarket über <a href="https://tcgdex.dev/markets-prices">TCGdex</a>. Fehlt der Trend, verwenden wir den 30-Tage-Schnitt. ≈ kennzeichnet eine Schätzung, bei offener Variante anhand des Basispreises. Im Gesamtwert enthalten, ohne Anpassung an Sprache und Zustand. PSA 10 separat manuell nach Verkaufsvergleich.</p><p>Dreifachton über 5 € pro Karte bei aktiviertem Ton. Excel markiert ab 5 € grün, ab 20 € blau und ab 50 € gold. Jahr laut Edition. Unabhängiges Fanprojekt.</p></dialog>
+<script src="app.js?v=11"></script></body></html>
+
 
